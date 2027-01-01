@@ -270,6 +270,7 @@ export interface RunningWindowInfo {
 }
 
 export interface InterceptionPromptPayload {
+  promptId?: number;
   ruleId: string;
   processName: string;
   displayName: string;

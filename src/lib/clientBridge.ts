@@ -92,6 +92,8 @@ export interface UnifiedClient {
   testInterception: (ruleId?: string) => Promise<void>;
   getPendingInterception: () => Promise<InterceptionPromptPayload | null>;
   subscribeInterceptionPrompt: (cb: (payload: InterceptionPromptPayload) => void) => () => void;
+  subscribeInterceptionClear: (cb: () => void) => () => void;
+  notifyInterceptionReady: (promptId: number) => Promise<void>;
   submitInterceptionDecision: (decision: InterceptionDecision) => Promise<{ state: AppState; star?: StarRecord }>;
   endTempUnlockEarly: (processName: string) => Promise<{ state: AppState; star?: StarRecord }>;
 
@@ -560,6 +562,8 @@ class WebClient implements UnifiedClient {
   testInterception = async () => {};
   getPendingInterception = async () => null;
   subscribeInterceptionPrompt = () => () => {};
+  subscribeInterceptionClear = () => () => {};
+  notifyInterceptionReady = async () => {};
   submitInterceptionDecision = async () => ({ state: this.state });
   endTempUnlockEarly = async () => ({ state: this.state });
 

@@ -45,7 +45,7 @@ const DIRECT_SEARCH_ENGINES = [
 ] as const;
 
 type DirectSearchEngineId = (typeof DIRECT_SEARCH_ENGINES)[number]['id'];
-type OverlayStage = 'shield' | 'unlock' | 'unlocked' | 'ceremony';
+type OverlayStage = 'shield' | 'unlock' | 'ceremony';
 
 interface DustStar {
   id: number;
@@ -724,6 +724,7 @@ export const InterceptionOverlayView: React.FC = () => {
   const submittingRef = useRef(false);
   const resistSubmittedRef = useRef(false);
   const pendingResistReasonRef = useRef<string | undefined>(undefined);
+  const lastPromptIdRef = useRef<number | null>(null);
   const ceremonyTimerRef = useRef<number | null>(null);
   const appStateRef = useRef<AppState | null>(null);
   appStateRef.current = appState;
@@ -737,14 +738,19 @@ export const InterceptionOverlayView: React.FC = () => {
 
   const resetForPayload = useCallback(
     (nextPayload: InterceptionPromptPayload) => {
+      if (
+        typeof nextPayload.promptId === 'number' &&
+        lastPromptIdRef.current === nextPayload.promptId
+      ) {
+        return;
+      }
+      lastPromptIdRef.current = nextPayload.promptId ?? null;
       clearCeremonyTimer();
       const totalMs = Math.max(0, Math.round((nextPayload.breathingSeconds ?? 0) * 1000));
       promptStartRef.current = performance.now();
       submittingRef.current = false;
       resistSubmittedRef.current = false;
-      unlockSubmittedRef.current = false;
       pendingResistReasonRef.current = undefined;
-      pendingUnlockRef.current = null;
 
       setPayload(nextPayload);
       setIconError(false);
@@ -794,6 +800,20 @@ export const InterceptionOverlayView: React.FC = () => {
       if (active) resetForPayload(nextPayload);
     });
 
+    const unsubClear = client.subscribeInterceptionClear(() => {
+      if (!active) return;
+      clearCeremonyTimer();
+      lastPromptIdRef.current = null;
+      submittingRef.current = false;
+      resistSubmittedRef.current = false;
+      pendingResistReasonRef.current = undefined;
+      setPayload(null);
+      setStage('shield');
+      setSubmitting(false);
+      setCeremony(null);
+      setSubmitError(null);
+    });
+
     const unsubState = client.subscribeState((nextState) => {
       if (active) setAppState(nextState);
     });
@@ -802,10 +822,28 @@ export const InterceptionOverlayView: React.FC = () => {
       active = false;
       clearCeremonyTimer();
       unsubPrompt();
+      unsubClear();
       unsubState();
       document.body.classList.remove('transparent-window');
     };
   }, [clearCeremonyTimer, client, resetForPayload]);
+
+  // Signal main process right after the fresh Stage 1 DOM frame has been painted (zero stale-frame flash)
+  useEffect(() => {
+    const pid = payload?.promptId;
+    if (typeof pid !== 'number' || stage !== 'shield') return;
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        void client.notifyInterceptionReady(pid);
+      });
+    });
+    return () => {
+      if (raf1) window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [client, payload?.promptId, stage]);
 
   // Smooth rAF breathing gate countdown
   useEffect(() => {
@@ -979,14 +1017,13 @@ export const InterceptionOverlayView: React.FC = () => {
     [client, payload, triggerResistFlow]
   );
 
-  const unlockSubmittedRef = useRef(false);
-  const pendingUnlockRef = useRef<{ grantedMinutes: number; reason: string } | null>(null);
-
-  const flushAllowDecision = useCallback(async () => {
-    if (unlockSubmittedRef.current || !pendingUnlockRef.current) return;
-    unlockSubmittedRef.current = true;
+  // Confirm Timed Unlock directly from Stage 2 — immediately close overlay, restore app & light Floating Capsule
+  const handleConfirmUnlock = useCallback(async () => {
+    if (!payload || submittingRef.current || !breathingUnlocked) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    setSubmitError(null);
     clearCeremonyTimer();
-    const { grantedMinutes, reason } = pendingUnlockRef.current;
     try {
       const timeoutPromise = new Promise<never>((_, reject) => {
         window.setTimeout(() => reject(new Error('IPC allow timeout')), 4500);
@@ -994,39 +1031,23 @@ export const InterceptionOverlayView: React.FC = () => {
       await Promise.race([
         client.submitInterceptionDecision({
           action: 'allow',
-          grantedMinutes,
-          reason,
+          grantedMinutes: effectiveMinutes,
+          reason: effectiveReason,
         }),
         timeoutPromise,
       ]);
     } catch {
-      unlockSubmittedRef.current = false;
       submittingRef.current = false;
       setSubmitting(false);
-      setSubmitError('放行请求未响应，请重试或点击「知道了」');
+      setSubmitError('放行请求未响应，请重试');
     }
-  }, [clearCeremonyTimer, client]);
+  }, [breathingUnlocked, clearCeremonyTimer, client, effectiveMinutes, effectiveReason, payload]);
 
-  // Confirm Timed Unlock from Stage 2 -> show luminous Hourglass "应用将解锁 X 分钟 / 知道了" card
-  const handleConfirmUnlock = useCallback(() => {
-    if (!payload || submittingRef.current || !breathingUnlocked) return;
-    submittingRef.current = true;
-    unlockSubmittedRef.current = false;
-    pendingUnlockRef.current = { grantedMinutes: effectiveMinutes, reason: effectiveReason };
-    setSubmitting(true);
-    setSubmitError(null);
-    setStage('unlocked');
-
-    clearCeremonyTimer();
-    ceremonyTimerRef.current = window.setTimeout(() => {
-      void flushAllowDecision();
-    }, 1250);
-  }, [breathingUnlocked, clearCeremonyTimer, effectiveMinutes, effectiveReason, flushAllowDecision, payload]);
-
-  // Keyboard shortcuts (ignore Enter inside text/number inputs so Direct Search & Purpose forms work naturally)
+  // Keyboard shortcuts (ignore Enter inside text/number inputs and brief 320ms popup grace window)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || !payload) return;
+      if (performance.now() - promptStartRef.current < 320) return;
       const target = e.target as HTMLElement | null;
       const inInput =
         target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
@@ -1034,12 +1055,6 @@ export const InterceptionOverlayView: React.FC = () => {
       if (stage === 'ceremony' && e.key === 'Escape') {
         e.preventDefault();
         void flushResistDecision(pendingResistReasonRef.current);
-        return;
-      }
-
-      if (stage === 'unlocked' && (e.key === 'Escape' || e.key === 'Enter')) {
-        e.preventDefault();
-        void flushAllowDecision();
         return;
       }
 
@@ -1105,6 +1120,10 @@ export const InterceptionOverlayView: React.FC = () => {
       </div>
     );
   };
+
+  if (!payload) {
+    return null;
+  }
 
   return (
     <div
@@ -1177,63 +1196,7 @@ export const InterceptionOverlayView: React.FC = () => {
         </svg>
       </div>
 
-      {/* Loading Fallback Before Initial IPC Payload */}
-      {!payload ? (
-        <div className={`relative z-10 flex flex-col items-center gap-4 ${palette.textSecondary}`}>
-          <div className={`h-14 w-14 rounded-full flex items-center justify-center animate-cosmic-breathe ${palette.pillSurface}`}>
-            <Sparkles className="w-6 h-6" />
-          </div>
-          <p className="text-sm tracking-[0.2em]">暂停一秒，倾听此刻…</p>
-        </div>
-      ) : stage === 'unlocked' ? (
-        /* ================================================================
-           STAGE 2.5 — LUMINOUS HOURGLASS UNLOCK CONFIRMATION ("应用将解锁 X 分钟")
-           ================================================================ */
-        <div
-          className="relative z-10 flex flex-col items-center justify-center px-6 py-8 text-center max-w-md w-full"
-          style={{ animation: 'spFadeUp 0.34s cubic-bezier(0.22, 1, 0.36, 1) forwards' }}
-        >
-          <div
-            className={`relative overflow-hidden w-[290px] sm:w-[320px] rounded-[36px] px-7 py-10 mb-6 flex flex-col items-center ${palette.capsuleSurface}`}
-          >
-            {/* Glowing curved atmospheric horizon inside the frosted hourglass card */}
-            <div
-              className="pointer-events-none absolute -bottom-24 left-1/2 -translate-x-1/2 w-[380px] h-[230px] rounded-[50%] border border-white/45"
-              style={{
-                background:
-                  'radial-gradient(ellipse at 50% 0%, rgba(125, 211, 252, 0.35) 0%, rgba(37, 99, 235, 0.42) 55%, rgba(23, 55, 138, 0.65) 100%)',
-              }}
-            />
-
-            <div className="relative z-10 mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-white/18 border border-white/55 shadow-[0_12px_28px_rgba(15,48,125,0.22),inset_0_1px_0_rgba(255,255,255,0.75)] backdrop-blur-xl">
-              <Hourglass className="w-8 h-8 text-white drop-shadow-[0_4px_12px_rgba(255,255,255,0.55)]" />
-            </div>
-
-            <div className={`relative z-10 text-sm font-medium tracking-wider mb-1 ${palette.textSecondary}`}>
-              应用将解锁
-            </div>
-            <div className={`relative z-10 text-3xl font-semibold tracking-wide tabular-nums ${palette.textPrimary}`}>
-              {effectiveMinutes} 分钟
-            </div>
-            <div className={`relative z-10 mt-2 text-xs ${palette.textMuted}`}>
-              {payload.displayName} · 计时结束自动温和提醒
-            </div>
-          </div>
-
-          {submitError && (
-            <p className="mb-3 text-xs text-rose-200 text-center">{submitError}</p>
-          )}
-
-          <button
-            type="button"
-            onClick={() => void flushAllowDecision()}
-            style={palette.unlockCtaStyle}
-            className={`w-[260px] rounded-full px-8 py-3.5 text-base font-semibold tracking-widest transition-all duration-200 hover:brightness-105 active:scale-[0.98] cursor-pointer ${palette.unlockCtaClass}`}
-          >
-            知道了
-          </button>
-        </div>
-      ) : stage === 'ceremony' && ceremony ? (
+      {stage === 'ceremony' && ceremony ? (
         /* ================================================================
            STAGE 3 — HONEST STAR-BIRTH CEREMONY WITH TRANSACTIONAL SAFETY
            ================================================================ */

@@ -109,6 +109,9 @@ let lastEarnedStar: StarRecord | null = null;
 let lastFocusTag: { tagId: string; tagName: string } | null = null;
 let lastBroadcastLiveKey = '';
 let promptCounter = 0;
+let interceptionPromptSeq = 0;
+let awaitingReadyPromptId: number | null = null;
+let pendingOverlayShowTimer: NodeJS.Timeout | null = null;
 
 let mainWindow: BrowserWindow | null = null;
 let capsuleWindow: BrowserWindow | null = null;
@@ -664,6 +667,41 @@ function applyInterceptionDisplayBounds(win: BrowserWindow): void {
   });
 }
 
+function clearPendingOverlayReveal(): void {
+  if (pendingOverlayShowTimer) {
+    clearTimeout(pendingOverlayShowTimer);
+    pendingOverlayShowTimer = null;
+  }
+  awaitingReadyPromptId = null;
+}
+
+function revealInterceptionWindowNow(win: BrowserWindow): void {
+  clearPendingOverlayReveal();
+  if (win.isDestroyed() || !pendingInterception) return;
+  applyInterceptionDisplayBounds(win);
+  win.setAlwaysOnTop(true, 'screen-saver');
+  win.show();
+  applyInterceptionDisplayBounds(win);
+  win.focus();
+  win.moveTop();
+}
+
+function dispatchInterceptionPromptAndReveal(
+  win: BrowserWindow,
+  payload: InterceptionPromptPayload
+): void {
+  if (win.isDestroyed()) return;
+  clearPendingOverlayReveal();
+  awaitingReadyPromptId = payload.promptId ?? null;
+  applyInterceptionDisplayBounds(win);
+  win.setAlwaysOnTop(true, 'screen-saver');
+  win.webContents.send('state:changed', store.getState());
+  win.webContents.send('interception:prompt', payload);
+  pendingOverlayShowTimer = setTimeout(() => {
+    revealInterceptionWindowNow(win);
+  }, 120);
+}
+
 function ensureInterceptionWindow(): BrowserWindow {
   if (interceptionWindow && !interceptionWindow.isDestroyed()) {
     return interceptionWindow;
@@ -694,6 +732,7 @@ function ensureInterceptionWindow(): BrowserWindow {
       sandbox: true,
       webSecurity: true,
       allowRunningInsecureContent: false,
+      backgroundThrottling: false,
     },
   });
   hardenWindowNavigation(win);
@@ -709,13 +748,7 @@ function ensureInterceptionWindow(): BrowserWindow {
     if (!win.isDestroyed()) {
       win.webContents.send('state:changed', store.getState());
       if (pendingInterception) {
-        win.webContents.send('interception:prompt', pendingInterception);
-        applyInterceptionDisplayBounds(win);
-        win.setAlwaysOnTop(true, 'screen-saver');
-        win.show();
-        applyInterceptionDisplayBounds(win);
-        win.focus();
-        win.moveTop();
+        dispatchInterceptionPromptAndReveal(win, pendingInterception);
       }
     }
   });
@@ -723,6 +756,7 @@ function ensureInterceptionWindow(): BrowserWindow {
   win.on('close', (event) => {
     if (!isQuitting) {
       event.preventDefault();
+      clearPendingOverlayReveal();
       // Guard against Alt+F4 leaving pendingInterception permanently stuck
       if (pendingInterception && !pendingInterception.isTest) {
         cooldownUntilByProc.set(
@@ -732,10 +766,14 @@ function ensureInterceptionWindow(): BrowserWindow {
       }
       pendingInterception = null;
       win.hide();
+      try {
+        win.webContents.send('interception:clear');
+      } catch {}
     }
   });
 
   win.on('closed', () => {
+    clearPendingOverlayReveal();
     interceptionWindow = null;
     interceptionLoaded = false;
   });
@@ -746,26 +784,28 @@ function ensureInterceptionWindow(): BrowserWindow {
 
 function showInterceptionOverlay(payload: InterceptionPromptPayload): void {
   hideNudgeWindow(true);
-  pendingInterception = payload;
+  const stamped: InterceptionPromptPayload = {
+    ...payload,
+    promptId: ++interceptionPromptSeq,
+  };
+  pendingInterception = stamped;
   const win = ensureInterceptionWindow();
   if (win.isDestroyed()) return;
 
-  applyInterceptionDisplayBounds(win);
-  win.setAlwaysOnTop(true, 'screen-saver');
-
   if (interceptionLoaded) {
-    win.webContents.send('state:changed', store.getState());
-    win.webContents.send('interception:prompt', payload);
-    win.show();
-    applyInterceptionDisplayBounds(win);
-    win.focus();
-    win.moveTop();
+    dispatchInterceptionPromptAndReveal(win, stamped);
   }
 }
 
 function hideInterceptionOverlay(): void {
-  if (interceptionWindow && !interceptionWindow.isDestroyed() && interceptionWindow.isVisible()) {
-    interceptionWindow.hide();
+  clearPendingOverlayReveal();
+  if (interceptionWindow && !interceptionWindow.isDestroyed()) {
+    if (interceptionWindow.isVisible()) {
+      interceptionWindow.hide();
+    }
+    try {
+      interceptionWindow.webContents.send('interception:clear');
+    } catch {}
   }
 }
 
@@ -2730,6 +2770,18 @@ function registerIpcHandlers(): void {
 
   handleTrustedIpc('interception:test', (_event, ruleId?: string) => triggerTestInterception(ruleId));
   handleTrustedIpc('interception:getPending', () => pendingInterception);
+  handleTrustedIpc('interception:ready', (event, promptId: unknown) => {
+    if (
+      typeof promptId === 'number' &&
+      Number.isSafeInteger(promptId) &&
+      awaitingReadyPromptId === promptId &&
+      interceptionWindow &&
+      !interceptionWindow.isDestroyed() &&
+      event.sender === interceptionWindow.webContents
+    ) {
+      revealInterceptionWindowNow(interceptionWindow);
+    }
+  });
   handleTrustedIpc('interception:decide', (_event, decision: InterceptionDecision) =>
     handleInterceptionDecision(decision)
   );
@@ -2926,6 +2978,13 @@ if (!gotSingleInstanceLock) {
     // Start WebDAV periodic sync & 1s runtime ticker
     rescheduleWebDavTimer();
     startOneSecondTicker();
+
+    // Silently pre-warm hidden interception overlay so the first interception has 0ms cold-boot lag
+    setTimeout(() => {
+      if (!isQuitting) {
+        ensureInterceptionWindow();
+      }
+    }, 900);
 
     // Reposition capsule, nudge & overlays cleanly on display layout changes
     screen.on('display-metrics-changed', () => {

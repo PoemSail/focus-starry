@@ -128,26 +128,37 @@ public static class FocusStarryWin32 {
         if (len > 0) GetWindowText(hWnd, sb, sb.Capacity);
         string title = sb.ToString();
 
+        string exePath = GetExecutablePath(pid);
         string procName = "";
-        try {
-            using (Process p = Process.GetProcessById((int)pid)) {
-                procName = p.ProcessName + ".exe";
+        if (!string.IsNullOrEmpty(exePath)) {
+            procName = Path.GetFileName(exePath);
+        } else {
+            try {
+                using (Process p = Process.GetProcessById((int)pid)) {
+                    procName = p.ProcessName + ".exe";
+                }
+            } catch {
+                return null;
             }
-        } catch {
-            return null;
         }
 
         uint realPid = ResolveRealPid(hWnd, pid, procName);
         if (realPid != pid) {
-            try {
-                using (Process rp = Process.GetProcessById((int)realPid)) {
-                    procName = rp.ProcessName + ".exe";
-                    pid = realPid;
-                }
-            } catch {}
+            string realExe = GetExecutablePath(realPid);
+            if (!string.IsNullOrEmpty(realExe)) {
+                exePath = realExe;
+                procName = Path.GetFileName(realExe);
+                pid = realPid;
+            } else {
+                try {
+                    using (Process rp = Process.GetProcessById((int)realPid)) {
+                        procName = rp.ProcessName + ".exe";
+                        pid = realPid;
+                    }
+                } catch {}
+            }
         }
 
-        string exePath = GetExecutablePath(pid);
         return new WindowItem {
             hwnd = hWnd.ToInt64().ToString(),
             pid = (int)pid,
@@ -280,8 +291,10 @@ function Scan-InstalledApps {
 Emit-Json @{ type = "ready" }
 
 $lastKey = ""
-# CRITICAL FIX (Bug B0): [Console]::In.ReadLineAsync() blocks synchronously in .NET 4.8 / PowerShell 5.1!
-# Use an independent StreamReader on Console.OpenStandardInput() so foreground polling runs at ~5 Hz immediately!
+$lastFgHwnd = [IntPtr]::Zero
+$sameHwndTicks = 0
+# Non-blocking StreamReader on Console.OpenStandardInput() with 35ms Wait slice:
+# stdin commands (minimize/focus) wake in <1ms, while foreground switches are caught in <=35ms.
 $rawInStream = [Console]::OpenStandardInput()
 $stdinReader = [System.IO.StreamReader]::new($rawInStream, [System.Text.UTF8Encoding]::new($false))
 $pendingReadTask = $stdinReader.ReadLineAsync()
@@ -319,22 +332,32 @@ while ($true) {
         $pendingReadTask = $stdinReader.ReadLineAsync()
     }
 
-    # Poll foreground window cheaply (~180ms)
+    # Fast foreground capture: check HWND every 35ms; inspect title every ~210ms if HWND unchanged
     try {
         $fgHwnd = [FocusStarryWin32]::GetForegroundWindow()
         if ($fgHwnd -ne [IntPtr]::Zero) {
-            $item = [FocusStarryWin32]::InspectWindow($fgHwnd, $false)
-            if ($null -ne $item) {
-                $key = "$($item.hwnd)|$($item.processName)|$($item.windowTitle)"
-                if ($key -ne $lastKey) {
-                    $lastKey = $key
-                    Emit-Json @{
-                        type = "foreground"
-                        hwnd = $item.hwnd
-                        pid = $item.pid
-                        processName = $item.processName
-                        windowTitle = $item.windowTitle
-                        executablePath = $item.executablePath
+            $hwndChanged = ($fgHwnd -ne $lastFgHwnd)
+            if ($hwndChanged) {
+                $lastFgHwnd = $fgHwnd
+                $sameHwndTicks = 0
+            } else {
+                $sameHwndTicks++
+            }
+
+            if ($hwndChanged -or ($sameHwndTicks % 6 -eq 0)) {
+                $item = [FocusStarryWin32]::InspectWindow($fgHwnd, $false)
+                if ($null -ne $item) {
+                    $key = "$($item.hwnd)|$($item.processName)|$($item.windowTitle)"
+                    if ($key -ne $lastKey) {
+                        $lastKey = $key
+                        Emit-Json @{
+                            type = "foreground"
+                            hwnd = $item.hwnd
+                            pid = $item.pid
+                            processName = $item.processName
+                            windowTitle = $item.windowTitle
+                            executablePath = $item.executablePath
+                        }
                     }
                 }
             }
@@ -345,5 +368,10 @@ while ($true) {
         }
     } catch {}
 
-    Start-Sleep -Milliseconds 180
+    # Wake immediately (<1ms) when Electron sends minimize/focus/list commands, otherwise poll at 35ms
+    try {
+        $null = $pendingReadTask.Wait(35)
+    } catch {
+        Start-Sleep -Milliseconds 35
+    }
 }

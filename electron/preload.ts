@@ -82,6 +82,8 @@ export interface ElectronFocusStarryAPI {
   testInterception: (ruleId?: string) => Promise<void>;
   getPendingInterception: () => Promise<InterceptionPromptPayload | null>;
   subscribeInterceptionPrompt: (cb: (payload: InterceptionPromptPayload) => void) => () => void;
+  subscribeInterceptionClear: (cb: () => void) => () => void;
+  notifyInterceptionReady: (promptId: number) => Promise<void>;
   submitInterceptionDecision: (decision: InterceptionDecision) => Promise<{ state: AppState; star?: StarRecord }>;
   endTempUnlockEarly: (processName: string) => Promise<{ state: AppState; star?: StarRecord }>;
 
@@ -168,6 +170,12 @@ const api: ElectronFocusStarryAPI = {
     ipcRenderer.on('interception:prompt', handler);
     return () => ipcRenderer.removeListener('interception:prompt', handler);
   },
+  subscribeInterceptionClear: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('interception:clear', handler);
+    return () => ipcRenderer.removeListener('interception:clear', handler);
+  },
+  notifyInterceptionReady: (promptId) => ipcRenderer.invoke('interception:ready', promptId),
   submitInterceptionDecision: (decision) => ipcRenderer.invoke('interception:decide', decision),
   endTempUnlockEarly: (processName) => ipcRenderer.invoke('unlock:endEarly', processName),
 

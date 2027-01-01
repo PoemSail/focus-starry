@@ -895,7 +895,6 @@ export const StarfieldCanvas: React.FC<StarfieldCanvasProps> = ({
     let focus: string | null | undefined;
     let roam = initial.show3DConstellations;
     let lastAward: string | null = null;
-    let anchor = 0;
     const pointer = new THREE.Vector2();
     const projected = new THREE.Vector3();
     const active = new Map<number, THREE.Vector2>();
@@ -1134,8 +1133,8 @@ export const StarfieldCanvas: React.FC<StarfieldCanvasProps> = ({
       skyUniforms.uProject.value.multiplyMatrices(exposureCamera.projectionMatrix, exposureCamera.matrixWorldInverse);
       clock.uSize.value = dpr * clamp(Math.sqrt(height / 800) * (56 / camera.fov) ** .35, .83, 1.5);
 
-      anchor += shortestAngleDelta(anchor, yaw) * follow(active.size ? 2.4 : 5);
-      const az = anchor + Math.atan(.4 * tanHalf * camera.aspect);
+      // Lock companion cleanly to lower-right horizon (no rubber-band drift or teleport when rotating)
+      const az = yaw + Math.atan(.4 * tanHalf * camera.aspect);
       shore.position.set(54 * Math.sin(az), 2.82, -54 * Math.cos(az));
       shore.rotation.y = -az;
       for (const [species, mesh] of animals) {
