@@ -19,7 +19,7 @@
     "typecheck": "tsc --noEmit",
     "audit:release": "node scripts/audit-release.mjs",
     "pack:dir": "npm run build && electron-builder --win --dir",
-    "dist:win": "npm run build && electron-builder --win nsis zip"
+    "dist:win": "npm run build && electron-builder --win nsis zip --publish never"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",
