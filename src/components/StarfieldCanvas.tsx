@@ -238,28 +238,136 @@ function crystalMaterial(animal: CompanionAnimal, time: THREE.IUniform<number>) 
       uPlate: { value: crystalTexture(animal) },
       uTint: { value: new THREE.Color(companions[animal].tint).convertLinearToSRGB() },
       uTime: time, uOpacity: { value: 0 },
+      uRun: { value: 0 }, uPhase: { value: 0 }, uFacing: { value: 1 },
     },
-    vertexShader: `
+    vertexShader: /* glsl */ `
+      uniform float uTime, uRun, uPhase, uFacing;
       varying vec2 vUv;
       void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+        // Flip plate cleanly to face running direction; smoothly foreshorten mid-turn
+        float turnScale = mix(0.28, 1.0, abs(uFacing));
+        vUv = vec2(uFacing >= 0.0 ? uv.x : 1.0 - uv.x, uv.y);
+
+        vec3 p = position;
+        // Feet contact the horizon at y = -2.82 (296 / 310 on the 6.2-unit plate)
+        float h = clamp((p.y + 2.82) / 5.92, 0.0, 1.0);
+        float bounce = abs(sin(uPhase));
+
+        // Running squash-and-stretch + serene idle breathing pivoted at the paws
+        float stretchY = 1.0 + uRun * (0.08 * (bounce - 0.42)) + (1.0 - uRun) * 0.008 * sin(uTime * 1.9);
+        float squashX = 1.0 - uRun * (0.06 * (bounce - 0.42));
+        p.x *= turnScale * squashX;
+        p.y = -2.82 + (p.y + 2.82) * stretchY;
+
+        // Forward lean in the direction of pursuit (+x when running right, -x when running left)
+        float runDir = uFacing >= 0.0 ? -1.0 : 1.0;
+        p.x += runDir * uRun * 0.54 * (h * h);
+
+        // Agile stride ripple along spine & tail while running; soft breath sway when seated
+        float tailSide = uFacing >= 0.0 ? uv.x : (1.0 - uv.x);
+        p.y += uRun * 0.14 * sin(uPhase * 2.0 - tailSide * 2.8) * smoothstep(0.15, 0.85, h);
+        p.x += (1.0 - uRun) * 0.045 * sin(uTime * 1.7 + h * 2.0) * h * tailSide;
+
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.);
       }`,
-    fragmentShader: `
+    fragmentShader: /* glsl */ `
       uniform sampler2D uPlate;
-      uniform float uTime, uOpacity;
+      uniform float uTime, uOpacity, uRun;
       uniform vec3 uTint;
       varying vec2 vUv;
       void main() {
         vec3 glass = texture2D(uPlate, vUv).rgb;
         float facet = abs(fract(vUv.x * 2. + vUv.y * 3.6) - .5);
-        float sheen = .14 + facet * .24 + .068 * sin(8. * vUv.y + .7 * uTime);
-        vec3 col = uTint * (glass.r * sheen + glass.b * .17);
-        col += mix(uTint, vec3(1.), .76) * glass.g * 1.18;
+        float sheen = .14 + facet * .24 + .068 * sin(8. * vUv.y + .7 * uTime) + uRun * .07;
+        vec3 col = uTint * (glass.r * sheen + glass.b * (.17 + uRun * .06));
+        col += mix(uTint, vec3(1.), .76) * glass.g * (1.18 + uRun * .12);
         vec2 edge = min(vUv, 1. - vUv);
         gl_FragColor = vec4(col, uOpacity * smoothstep(0., .048, min(edge.x, edge.y)));
       }`,
   });
+}
+
+// Delicate luminous stardust motes kicked up behind the companion's paws while chasing.
+function companionChaseTrail(clock: LightClock) {
+  const count = 32;
+  const positions = new Float32Array(count * 3);
+  const lives = new Float32Array(count);
+  const sizes = new Float32Array(count);
+  const velY = new Float32Array(count);
+  let cursor = 0;
+
+  const geometry = new THREE.BufferGeometry();
+  const posAttr = new THREE.BufferAttribute(positions, 3);
+  const lifeAttr = new THREE.BufferAttribute(lives, 1);
+  const sizeAttr = new THREE.BufferAttribute(sizes, 1);
+  geometry.setAttribute('position', posAttr);
+  geometry.setAttribute('aLife', lifeAttr);
+  geometry.setAttribute('aSize', sizeAttr);
+
+  const tintUniform = { value: new THREE.Color('#81dafa').convertLinearToSRGB() };
+  const material = new THREE.ShaderMaterial({
+    blending: THREE.AdditiveBlending,
+    transparent: true,
+    depthWrite: false,
+    uniforms: { ...clock, uTint: tintUniform },
+    vertexShader: /* glsl */ `
+      attribute float aLife, aSize;
+      uniform float uSize;
+      varying float vLife;
+      void main() {
+        vLife = aLife;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = aLife > 0.001 ? aSize * (0.55 + 0.45 * aLife) * uSize : 0.0;
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uTint;
+      varying float vLife;
+      void main() {
+        if (vLife <= 0.001) discard;
+        vec2 p = 2.0 * gl_PointCoord - 1.0;
+        float r2 = dot(p, p);
+        float core = exp(-14.0 * r2);
+        float halo = exp(-4.0 * r2) * 0.45;
+        vec3 col = mix(uTint, vec3(1.0), core * 0.78);
+        gl_FragColor = vec4(col, vLife * vLife * (core + halo) * 0.85);
+      }`,
+  });
+
+  const points = new THREE.Points(geometry, material);
+  points.frustumCulled = false;
+  points.visible = false;
+
+  return {
+    points,
+    spawn(x: number, y: number, z: number, hexTint: string) {
+      const i = cursor;
+      cursor = (cursor + 1) % count;
+      positions[i * 3] = x;
+      positions[i * 3 + 1] = y;
+      positions[i * 3 + 2] = z;
+      lives[i] = 1;
+      sizes[i] = 5.5 + Math.random() * 5.0;
+      velY[i] = 0.42 + Math.random() * 0.55;
+      tintUniform.value.set(hexTint).convertLinearToSRGB();
+      points.visible = true;
+    },
+    update(dt: number) {
+      let anyAlive = false;
+      for (let i = 0; i < count; i++) {
+        if (lives[i] > 0) {
+          lives[i] = Math.max(0, lives[i] - dt * 1.35);
+          positions[i * 3 + 1] += velY[i] * dt;
+          if (lives[i] > 0) anyAlive = true;
+        }
+      }
+      points.visible = anyAlive;
+      if (anyAlive) {
+        posAttr.needsUpdate = true;
+        lifeAttr.needsUpdate = true;
+        sizeAttr.needsUpdate = true;
+      }
+    },
+  };
 }
 
 
@@ -861,7 +969,7 @@ export const StarfieldCanvas: React.FC<StarfieldCanvasProps> = ({
     // Each species is built on first use. Independent fades also allow a
     // second switch in the middle of the first cross-fade.
     const shore = new THREE.Group();
-    const shape = new THREE.PlaneGeometry(5.2, 6.2);
+    const shape = new THREE.PlaneGeometry(5.2, 6.2, 12, 14);
     const animals = new Map<CompanionAnimal, THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>>();
     function addAnimal(species: CompanionAnimal) {
       const animal = new THREE.Mesh(shape, crystalMaterial(species, clock.uTime));
@@ -870,7 +978,8 @@ export const StarfieldCanvas: React.FC<StarfieldCanvasProps> = ({
       shore.add(animal);
     }
     addAnimal(initial.companionAnimal);
-    emitters.add(shore);
+    const chaseTrail = companionChaseTrail(clock);
+    emitters.add(shore, chaseTrail.points);
 
     let width = 1, height = 1, dpr = 1;
     let staticFrame: typeof initial | undefined;
@@ -895,6 +1004,14 @@ export const StarfieldCanvas: React.FC<StarfieldCanvasProps> = ({
     let focus: string | null | undefined;
     let roam = initial.show3DConstellations;
     let lastAward: string | null = null;
+    let companionAz = 0;
+    let companionInitialized = false;
+    let companionChasing = false;
+    let companionRun = 0;
+    let companionVel = 0;
+    let companionFacing = 1;
+    let stridePhase = 0;
+    let trailEmitCooldown = 0;
     const pointer = new THREE.Vector2();
     const projected = new THREE.Vector3();
     const active = new Map<number, THREE.Vector2>();
@@ -1133,14 +1250,105 @@ export const StarfieldCanvas: React.FC<StarfieldCanvasProps> = ({
       skyUniforms.uProject.value.multiplyMatrices(exposureCamera.projectionMatrix, exposureCamera.matrixWorldInverse);
       clock.uSize.value = dpr * clamp(Math.sqrt(height / 800) * (56 / camera.fov) ** .35, .83, 1.5);
 
-      // Lock companion cleanly to lower-right horizon (no rubber-band drift or teleport when rotating)
-      const az = yaw + Math.atan(.4 * tanHalf * camera.aspect);
-      shore.position.set(54 * Math.sin(az), 2.82, -54 * Math.cos(az));
-      shore.rotation.y = -az;
+      // Companion constant-speed silky chase animation:
+      // Moves at a calm, fixed cruising trot speed (0.88 rad/s) with smooth ease-in/ease-out braking
+      // regardless of how fast you spin the sky, so the motion always feels natural.
+      const seatAz = yaw + Math.atan(.4 * tanHalf * camera.aspect);
+      let hopY = 0;
+      if (instant || !companionInitialized) {
+        companionAz = seatAz;
+        companionInitialized = true;
+        companionChasing = false;
+        companionRun = 0;
+        companionVel = 0;
+        companionFacing = 1;
+        stridePhase = 0;
+        chaseTrail.points.visible = false;
+      } else {
+        let gap = shortestAngleDelta(companionAz, seatAz);
+        const halfViewSpan = Math.atan(tanHalf * camera.aspect) + 0.18;
+        if (Math.abs(gap) > halfViewSpan * 1.42) {
+          companionAz = seatAz - Math.sign(gap) * (halfViewSpan * 1.15);
+          gap = shortestAngleDelta(companionAz, seatAz);
+        }
+
+        const absGap = Math.abs(gap);
+        if (companionChasing) {
+          if (absGap < 0.008) companionChasing = false;
+        } else if (absGap > 0.075) {
+          companionChasing = true;
+        }
+
+        const CRUISE_SPEED = 0.88;
+        const BRAKE_RADIUS = 0.22;
+        let desiredVel = 0;
+        let facingTarget = 1;
+        if (companionChasing) {
+          const brakeFactor = clamp(absGap / BRAKE_RADIUS, 0.22, 1.0);
+          desiredVel = Math.sign(gap) * CRUISE_SPEED * brakeFactor;
+          facingTarget = gap > 0.006 ? -1 : 1;
+        } else {
+          companionAz += gap * follow(10);
+          desiredVel = 0;
+          facingTarget = 1;
+        }
+
+        companionVel += (desiredVel - companionVel) * follow(companionChasing ? 7.5 : 10);
+        if (companionChasing) {
+          const step = companionVel * dt;
+          if (Math.sign(step) === Math.sign(gap) && Math.abs(step) >= absGap) {
+            companionAz = seatAz;
+            companionChasing = false;
+          } else {
+            companionAz += step;
+          }
+        }
+
+        const speedNorm = clamp(Math.abs(companionVel) / CRUISE_SPEED, 0, 1);
+        companionRun += (speedNorm - companionRun) * follow(9);
+        companionFacing += (facingTarget - companionFacing) * follow(11);
+
+        if (companionRun > 0.025) {
+          stridePhase += 9.2 * dt * (0.35 + 0.65 * companionRun);
+        } else {
+          const restPhase = Math.round(stridePhase / Math.PI) * Math.PI;
+          stridePhase += (restPhase - stridePhase) * follow(11);
+        }
+
+        const sp = current.companionAnimal;
+        if (sp === 'rabbit') {
+          hopY = Math.pow(Math.abs(Math.sin(stridePhase)), 1.25) * 0.88 * companionRun;
+        } else if (sp === 'owl') {
+          hopY = (0.40 + 0.30 * Math.sin(stridePhase)) * companionRun;
+        } else {
+          hopY = Math.pow(Math.abs(Math.sin(stridePhase)), 1.35) * 0.56 * companionRun;
+        }
+
+        trailEmitCooldown -= dt;
+        if (companionRun > 0.25 && trailEmitCooldown <= 0) {
+          trailEmitCooldown = 0.062;
+          const trailDir = companionFacing >= 0 ? 1 : -1;
+          const sparkAz = companionAz + trailDir * (0.016 + Math.random() * 0.018);
+          const sparkR = 54 + (Math.random() - 0.5) * 0.8;
+          chaseTrail.spawn(
+            sparkR * Math.sin(sparkAz),
+            0.08 + Math.random() * 0.26 + hopY * 0.22,
+            -sparkR * Math.cos(sparkAz),
+            companions[sp].tint
+          );
+        }
+        chaseTrail.update(dt);
+      }
+
+      shore.position.set(54 * Math.sin(companionAz), 2.82 + hopY, -54 * Math.cos(companionAz));
+      shore.rotation.y = -companionAz;
       for (const [species, mesh] of animals) {
-        const opacity = mesh.material.uniforms.uOpacity;
-        opacity.value += ((species === current.companionAnimal ? 1 : 0) - opacity.value) * follow(8);
-        mesh.visible = opacity.value > .002;
+        const u = mesh.material.uniforms;
+        u.uOpacity.value += ((species === current.companionAnimal ? 1 : 0) - u.uOpacity.value) * follow(8);
+        u.uRun.value = companionRun;
+        u.uPhase.value = stridePhase;
+        u.uFacing.value = companionFacing;
+        mesh.visible = u.uOpacity.value > .002;
       }
 
       for (const [id, el] of labelElsRef.current) {

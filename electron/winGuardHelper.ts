@@ -23,6 +23,8 @@ export class WinGuardHelper {
   >();
   private reqCounter = 0;
   private ready = false;
+  private watchProcs: string[] = [];
+  private lastSentWatchKey = '';
 
   constructor(scriptPath: string, onForeground: (ev: ForegroundEvent) => void) {
     this.scriptPath = scriptPath;
@@ -57,6 +59,7 @@ export class WinGuardHelper {
         const msg = JSON.parse(line) as Record<string, unknown>;
         if (msg.type === 'ready') {
           this.ready = true;
+          this.flushWatchProcesses(true);
         } else if (msg.type === 'foreground') {
           this.onForeground({
             hwnd: String(msg.hwnd ?? ''),
@@ -95,6 +98,24 @@ export class WinGuardHelper {
 
   isRunning(): boolean {
     return Boolean(this.proc && !this.proc.killed && this.ready);
+  }
+
+  setWatchProcesses(procs: string[]): void {
+    const clean = Array.from(
+      new Set(procs.map((p) => p.trim().toLowerCase()).filter(Boolean))
+    ).sort();
+    this.watchProcs = clean;
+    this.flushWatchProcesses(false);
+  }
+
+  private flushWatchProcesses(force: boolean): void {
+    if (!this.proc || this.proc.killed || !this.ready) return;
+    const key = this.watchProcs.join('|');
+    if (!force && key === this.lastSentWatchKey) return;
+    this.lastSentWatchKey = key;
+    try {
+      this.proc.stdin.write(`${JSON.stringify({ cmd: 'set_watch_procs', procs: this.watchProcs })}\n`, 'utf8');
+    } catch {}
   }
 
   private sendCommand(payload: Record<string, unknown>, timeoutMs = 6000): Promise<Record<string, unknown>> {

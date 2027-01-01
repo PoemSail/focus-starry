@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AppWindow,
   ArrowLeft,
@@ -828,20 +828,15 @@ export const InterceptionOverlayView: React.FC = () => {
     };
   }, [clearCeremonyTimer, client, resetForPayload]);
 
-  // Signal main process right after the fresh Stage 1 DOM frame has been painted (zero stale-frame flash)
-  useEffect(() => {
+  // Signal main process right after the fresh Stage 1 frame commits (1-rAF = <16ms, zero stale-frame flash)
+  useLayoutEffect(() => {
     const pid = payload?.promptId;
     if (typeof pid !== 'number' || stage !== 'shield') return;
-    let raf1 = 0;
-    let raf2 = 0;
-    raf1 = window.requestAnimationFrame(() => {
-      raf2 = window.requestAnimationFrame(() => {
-        void client.notifyInterceptionReady(pid);
-      });
+    const rafId = window.requestAnimationFrame(() => {
+      void client.notifyInterceptionReady(pid);
     });
     return () => {
-      if (raf1) window.cancelAnimationFrame(raf1);
-      if (raf2) window.cancelAnimationFrame(raf2);
+      window.cancelAnimationFrame(rafId);
     };
   }, [client, payload?.promptId, stage]);
 

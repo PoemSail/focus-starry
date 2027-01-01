@@ -3,9 +3,11 @@
 [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
 
 $csharpCode = @"
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -13,9 +15,137 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
+using System.Windows.Forms;
 
 public static class FocusStarryWin32 {
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    public delegate void WinEventDelegate(
+        IntPtr hWinEventHook,
+        uint eventType,
+        IntPtr hwnd,
+        int idObject,
+        int idChild,
+        uint dwEventThread,
+        uint dwmsEventTime
+    );
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetWinEventHook(
+        uint eventMin,
+        uint eventMax,
+        IntPtr hmodWinEventProc,
+        WinEventDelegate lpfnWinEventProc,
+        uint idProcess,
+        uint idThread,
+        uint dwFlags
+    );
+
+    [DllImport("user32.dll")]
+    public static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+
+    private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+    private const uint EVENT_SYSTEM_MINIMIZEEND = 0x0017;
+    private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+
+    private static WinEventDelegate _winEventProc;
+    private static IntPtr _hookFg = IntPtr.Zero;
+    private static IntPtr _hookMinEnd = IntPtr.Zero;
+    private static readonly object _watchLock = new object();
+    private static readonly HashSet<string> _watchProcs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, long> _lastAutoMinMs = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentQueue<WindowItem> _eventQueue = new ConcurrentQueue<WindowItem>();
+    public static readonly AutoResetEvent EventSignal = new AutoResetEvent(false);
+
+    public static void SetWatchProcesses(string[] procs) {
+        lock (_watchLock) {
+            _watchProcs.Clear();
+            if (procs != null) {
+                foreach (var p in procs) {
+                    if (!string.IsNullOrWhiteSpace(p)) {
+                        _watchProcs.Add(p.Trim().ToLowerInvariant());
+                    }
+                }
+            }
+        }
+    }
+
+    public static WindowItem TryDequeueEvent() {
+        WindowItem item;
+        return _eventQueue.TryDequeue(out item) ? item : null;
+    }
+
+    public static void StartEventHook() {
+        _winEventProc = new WinEventDelegate(OnWinEvent);
+        var thread = new Thread(() => {
+            try {
+                _hookFg = SetWinEventHook(
+                    EVENT_SYSTEM_FOREGROUND,
+                    EVENT_SYSTEM_FOREGROUND,
+                    IntPtr.Zero,
+                    _winEventProc,
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT
+                );
+                _hookMinEnd = SetWinEventHook(
+                    EVENT_SYSTEM_MINIMIZEEND,
+                    EVENT_SYSTEM_MINIMIZEEND,
+                    IntPtr.Zero,
+                    _winEventProc,
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT
+                );
+                Application.Run();
+            } catch {}
+        });
+        thread.IsBackground = true;
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+    }
+
+    public static void StopEventHook() {
+        try {
+            if (_hookFg != IntPtr.Zero) UnhookWinEvent(_hookFg);
+            if (_hookMinEnd != IntPtr.Zero) UnhookWinEvent(_hookMinEnd);
+            Application.ExitThread();
+        } catch {}
+    }
+
+    private static void OnWinEvent(
+        IntPtr hWinEventHook,
+        uint eventType,
+        IntPtr hwnd,
+        int idObject,
+        int idChild,
+        uint dwEventThread,
+        uint dwmsEventTime
+    ) {
+        if (hwnd == IntPtr.Zero || idObject != 0 || idChild != 0) return;
+        try {
+            var item = InspectWindow(hwnd, false);
+            if (item == null || string.IsNullOrEmpty(item.processName)) return;
+
+            bool shouldMinimizeNow = false;
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            lock (_watchLock) {
+                if (_watchProcs.Contains(item.processName)) {
+                    long prevMs;
+                    if (!_lastAutoMinMs.TryGetValue(item.processName, out prevMs) || (nowMs - prevMs) > 1200) {
+                        _lastAutoMinMs[item.processName] = nowMs;
+                        shouldMinimizeNow = true;
+                    }
+                }
+            }
+            if (shouldMinimizeNow) {
+                ShowWindowAsync(hwnd, SW_MINIMIZE);
+            }
+
+            _eventQueue.Enqueue(item);
+            EventSignal.Set();
+        } catch {}
+    }
 
     [DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
@@ -209,7 +339,7 @@ public static class FocusStarryWin32 {
 }
 "@
 
-Add-Type -TypeDefinition $csharpCode -ReferencedAssemblies System.Drawing
+Add-Type -TypeDefinition $csharpCode -ReferencedAssemblies System.Drawing, System.Windows.Forms
 
 function Emit-Json($obj) {
     $line = ($obj | ConvertTo-Json -Compress -Depth 6)
@@ -288,29 +418,53 @@ function Scan-InstalledApps {
     return @($ordered | Select-Object -First 80)
 }
 
+[FocusStarryWin32]::StartEventHook()
 Emit-Json @{ type = "ready" }
 
 $lastKey = ""
 $lastFgHwnd = [IntPtr]::Zero
-$sameHwndTicks = 0
-# Non-blocking StreamReader on Console.OpenStandardInput() with 35ms Wait slice:
-# stdin commands (minimize/focus) wake in <1ms, while foreground switches are caught in <=35ms.
+# Non-blocking StreamReader + out-of-context Win32 SetWinEventHook (EVENT_SYSTEM_FOREGROUND / MINIMIZEEND):
+# WaitHandle.WaitAny wakes in <1ms on either foreground switch or stdin command, and polls every 120ms for browser tab title updates.
 $rawInStream = [Console]::OpenStandardInput()
 $stdinReader = [System.IO.StreamReader]::new($rawInStream, [System.Text.UTF8Encoding]::new($false))
 $pendingReadTask = $stdinReader.ReadLineAsync()
 $pollTickCount = 0
 
+function Emit-ForegroundIfChanged($item) {
+    if ($null -eq $item) { return }
+    $key = "$($item.hwnd)|$($item.processName)|$($item.windowTitle)"
+    if ($key -ne $script:lastKey) {
+        $script:lastKey = $key
+        $script:lastFgHwnd = [IntPtr]::new([long]$item.hwnd)
+        Emit-Json @{
+            type = "foreground"
+            hwnd = $item.hwnd
+            pid = $item.pid
+            processName = $item.processName
+            windowTitle = $item.windowTitle
+            executablePath = $item.executablePath
+        }
+    }
+}
+
 while ($true) {
-    # Drain any pending stdin commands without blocking foreground polling
+    # 1. Drain any pending stdin commands immediately (<1ms wakeup)
     while ($pendingReadTask.IsCompleted) {
         $cmdLine = $pendingReadTask.Result
         if ($null -eq $cmdLine) {
+            [FocusStarryWin32]::StopEventHook()
             exit 0
         }
         if ($cmdLine.Trim().Length -gt 0) {
             try {
                 $msg = $cmdLine | ConvertFrom-Json
-                if ($msg.cmd -eq "list_windows") {
+                if ($msg.cmd -eq "set_watch_procs") {
+                    $arr = @()
+                    if ($null -ne $msg.procs) {
+                        $arr = @($msg.procs | ForEach-Object { [string]$_ })
+                    }
+                    [FocusStarryWin32]::SetWatchProcesses([string[]]$arr)
+                } elseif ($msg.cmd -eq "list_windows") {
                     $list = [FocusStarryWin32]::ListVisibleWindows()
                     Emit-Json @{ type = "windows"; requestId = $msg.requestId; items = @($list) }
                 } elseif ($msg.cmd -eq "scan_installed_apps") {
@@ -323,6 +477,7 @@ while ($true) {
                     $ok = [FocusStarryWin32]::FocusHwnd([long]$msg.hwnd)
                     Emit-Json @{ type = "ack"; requestId = $msg.requestId; ok = $ok }
                 } elseif ($msg.cmd -eq "quit") {
+                    [FocusStarryWin32]::StopEventHook()
                     exit 0
                 }
             } catch {
@@ -332,35 +487,21 @@ while ($true) {
         $pendingReadTask = $stdinReader.ReadLineAsync()
     }
 
-    # Fast foreground capture: check HWND every 35ms; inspect title every ~210ms if HWND unchanged
+    # 2. Drain real-time Win32 foreground/restore hook events (<1ms latency)
+    try {
+        $evItem = [FocusStarryWin32]::TryDequeueEvent()
+        while ($null -ne $evItem) {
+            Emit-ForegroundIfChanged $evItem
+            $evItem = [FocusStarryWin32]::TryDequeueEvent()
+        }
+    } catch {}
+
+    # 3. Periodic fallback check (catches in-window browser tab title changes & initial foreground)
     try {
         $fgHwnd = [FocusStarryWin32]::GetForegroundWindow()
         if ($fgHwnd -ne [IntPtr]::Zero) {
-            $hwndChanged = ($fgHwnd -ne $lastFgHwnd)
-            if ($hwndChanged) {
-                $lastFgHwnd = $fgHwnd
-                $sameHwndTicks = 0
-            } else {
-                $sameHwndTicks++
-            }
-
-            if ($hwndChanged -or ($sameHwndTicks % 6 -eq 0)) {
-                $item = [FocusStarryWin32]::InspectWindow($fgHwnd, $false)
-                if ($null -ne $item) {
-                    $key = "$($item.hwnd)|$($item.processName)|$($item.windowTitle)"
-                    if ($key -ne $lastKey) {
-                        $lastKey = $key
-                        Emit-Json @{
-                            type = "foreground"
-                            hwnd = $item.hwnd
-                            pid = $item.pid
-                            processName = $item.processName
-                            windowTitle = $item.windowTitle
-                            executablePath = $item.executablePath
-                        }
-                    }
-                }
-            }
+            $item = [FocusStarryWin32]::InspectWindow($fgHwnd, $false)
+            Emit-ForegroundIfChanged $item
         }
         $pollTickCount++
         if ($pollTickCount -eq 1) {
@@ -368,9 +509,10 @@ while ($true) {
         }
     } catch {}
 
-    # Wake immediately (<1ms) when Electron sends minimize/focus/list commands, otherwise poll at 35ms
+    # Wait simultaneously on WinEventSignal OR stdin read completion (wakes in <1ms; 120ms idle title slice)
     try {
-        $null = $pendingReadTask.Wait(35)
+        $stdinHandle = ([System.IAsyncResult]$pendingReadTask).AsyncWaitHandle
+        $null = [System.Threading.WaitHandle]::WaitAny([System.Threading.WaitHandle[]]@([FocusStarryWin32]::EventSignal, $stdinHandle), 120)
     } catch {
         Start-Sleep -Milliseconds 35
     }

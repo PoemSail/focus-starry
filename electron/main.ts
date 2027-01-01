@@ -406,9 +406,39 @@ function sendToAllWindows(channel: string, payload: unknown): void {
   }
 }
 
+function syncInstantWatchProcesses(now = Date.now()): void {
+  if (!winGuardHelper || !store) return;
+  if (guardPaused || pendingInterception !== null || pendingBreakReminder !== null) {
+    winGuardHelper.setWatchProcesses([]);
+    return;
+  }
+  const state = store.getState();
+  const focusRunning = Boolean(state.activeFocus?.running && !state.activeFocus?.paused);
+  const procs = new Set<string>();
+  for (const rule of state.rules) {
+    if (rule.deleted || !rule.enabled) continue;
+    const canonicalKey = getCanonicalIdentity(rule.processName);
+    if (now < (cooldownUntilByProc.get(canonicalKey) ?? 0)) continue;
+    const activeUnlock = activeTempUnlocks.get(canonicalKey);
+    if (activeUnlock && activeUnlock.expiresAt > now) {
+      if (!focusRunning || activeUnlock.grantedAt >= (state.activeFocus?.startedAt ?? 0)) {
+        continue;
+      }
+    }
+    const decision = evaluateGuardPolicy(rule, state, activeUnlock, now);
+    if (decision.shouldIntercept) {
+      for (const alias of getAllAliasesForRule(rule)) {
+        procs.add(alias);
+      }
+    }
+  }
+  winGuardHelper.setWatchProcesses(Array.from(procs));
+}
+
 function broadcastState(state: AppState): void {
   sendToAllWindows('state:changed', state);
   syncCapsuleVisibility();
+  syncInstantWatchProcesses();
 }
 
 async function broadcastRuntimeStatus(): Promise<RuntimeStatus> {
@@ -699,7 +729,7 @@ function dispatchInterceptionPromptAndReveal(
   win.webContents.send('interception:prompt', payload);
   pendingOverlayShowTimer = setTimeout(() => {
     revealInterceptionWindowNow(win);
-  }, 120);
+  }, 48);
 }
 
 function ensureInterceptionWindow(): BrowserWindow {
@@ -795,6 +825,7 @@ function showInterceptionOverlay(payload: InterceptionPromptPayload): void {
   if (interceptionLoaded) {
     dispatchInterceptionPromptAndReveal(win, stamped);
   }
+  syncInstantWatchProcesses();
 }
 
 function hideInterceptionOverlay(): void {
@@ -1552,6 +1583,7 @@ async function launchPositiveAppInternal(appId: string): Promise<void> {
 async function setGuardPausedState(paused: boolean): Promise<RuntimeStatus> {
   guardPaused = Boolean(paused);
   lastGuardActive = computeGuardActive();
+  syncInstantWatchProcesses();
   refreshTrayMenu();
   return broadcastRuntimeStatus();
 }
@@ -1941,6 +1973,7 @@ function startOneSecondTicker(): void {
     for (const canonicalKey of expiredCooldownKeys) {
       cooldownUntilByProc.delete(canonicalKey);
     }
+    syncInstantWatchProcesses(now);
     if (
       expiredCooldownKeys.length > 0 &&
       !guardPaused &&
@@ -2968,6 +3001,7 @@ if (!gotSingleInstanceLock) {
           handleForegroundEvent(ev);
         });
         winGuardHelper.start();
+        syncInstantWatchProcesses();
       } else {
         console.warn(`[Main] win-guard.ps1 not found at ${WIN_GUARD_SCRIPT_PATH}`);
       }
