@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Build & packaging outputs
+dist/
+dist-electron/
+dist-renderer/
+release/
+out/
+
+# Local user data, backups & secrets
+data/
+*.backup.json
+starpause-backup-*.json
+focus-starry-backup-*.json
+webdav-config.json
+starpause-state.json
+focus-starry-state.json
+.env
+.env.*
+
+# Logs & OS artifacts
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor & IDE
+.vscode/
+.idea/
+*.swp
+*.swo

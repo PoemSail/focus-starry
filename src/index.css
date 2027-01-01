@@ -1,0 +1,344 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --aurora-zenith: #102961;
+  --aurora-mid: #355ba5;
+  --aurora-horizon: #b89dcc;
+  --midnight-bg: #040712;
+  --liquid-border: rgb(199 226 255 / 24%);
+  --liquid-rim: rgb(245 252 255 / 58%);
+  --glass-tint: 21 40 88;
+  --glass-smoke: 10 22 56;
+  --glass-shadow: 3 12 49;
+  --glass-light: 194 229 255;
+}
+
+.theme-midnight {
+  --liquid-border: rgb(168 196 255 / 17%);
+  --liquid-rim: rgb(226 239 255 / 37%);
+  --glass-tint: 12 20 45;
+  --glass-smoke: 5 10 25;
+  --glass-shadow: 0 1 12;
+  --glass-light: 151 180 228;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: "SF Pro Display", "Segoe UI Variable", "PingFang SC", "Microsoft YaHei UI", "Inter", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-editorial {
+  font-family: "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
+}
+
+body.transparent-window,
+body.transparent-window #root {
+  background: transparent !important;
+}
+
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* The shell's transparent main element sits above the WebGL canvas. Let
+   blank sky receive drags and taps while the HUD keeps its own hit targets. */
+:has(> .starfield-canvas) ~ main:has(> .pointer-events-none:only-child) {
+  pointer-events: none;
+}
+
+/* The legacy showcase uses two passes. Preserve its sharp key lines and
+   put the soft halo behind them, especially over the pale horizon. */
+.animate-star-float svg:has(#heroConstGlow) > g[filter] {
+  filter: drop-shadow(0 1px 2px rgb(8 27 82 / 52%));
+}
+
+.animate-star-float svg:has(#heroConstGlow) > g[filter] > path {
+  stroke: #ecf6ff;
+}
+
+.animate-star-float:has(#heroConstGlow) > div {
+  text-shadow: 0 1px 3px #233963, 0 1px 10px #233963;
+}
+
+/* Leave layout, selected rings and status colours to the view's utilities. */
+@layer components {
+  /* 1. Shallow controls, with a dark core for small type over the horizon. */
+  .liquid-pill,
+  .cosmic-pill {
+    --frost: blur(14px) saturate(135%) brightness(0.78);
+    --density: 69%;
+    --glint: 44%;
+    --lift: 0 5px 14px rgb(var(--glass-shadow) / 24%);
+  }
+
+  /* 2. Reading surfaces. */
+  .liquid-glass,
+  .cosmic-glass {
+    --frost: blur(22px) saturate(142%) brightness(0.74);
+    --density: 58%;
+    --glint: 32%;
+    --lift: 0 12px 32px rgb(var(--glass-shadow) / 26%);
+  }
+
+  /* 3. Raised panels and selected objects. */
+  .liquid-glass-strong {
+    --frost: blur(30px) saturate(153%) brightness(0.72);
+    --density: 72%;
+    --glint: 59%;
+    --lift: 0 22px 52px rgb(var(--glass-shadow) / 35%);
+  }
+
+  .cosmic-pill,
+  .cosmic-glass {
+    --glass-tint: var(--glass-smoke);
+  }
+
+  /*
+   * Opposing, unequal specular bands are painted on the border box.
+   * Their one-pixel cores stay sharp above the diffused backdrop, even
+   * when a pill scrolls or the card is sticky.
+   */
+  .liquid-pill,
+  .cosmic-pill,
+  .liquid-glass,
+  .cosmic-glass,
+  .liquid-glass-strong {
+    border: 1px solid var(--liquid-border);
+    border-top-color: var(--liquid-rim);
+    border-right-color: rgb(var(--glass-light) / 14%);
+    background:
+      linear-gradient(95deg, transparent, rgb(255 255 255 / var(--glint)) 27%, transparent) top left / 68% 1px no-repeat,
+      linear-gradient(95deg, transparent, rgb(147 226 255 / var(--glint)) 73%, transparent) bottom right / 39% 1px no-repeat,
+      radial-gradient(ellipse 76% 38px at 13% -9px, rgb(var(--glass-light) / 16%), transparent),
+      radial-gradient(ellipse 46% 50px at 92% 110%, rgb(119 177 255 / 12%), transparent),
+      linear-gradient(151deg, rgb(var(--glass-tint) / var(--density)), rgb(var(--glass-smoke) / var(--density)));
+    background-origin: border-box;
+    -webkit-backdrop-filter: var(--frost);
+    backdrop-filter: var(--frost);
+    box-shadow:
+      inset 1px 1px 1px rgb(var(--glass-light) / 16%),
+      inset -1px -1px 1px rgb(157 209 255 / 9%),
+      inset 0 -3px 9px rgb(var(--glass-shadow) / 12%),
+      0 1px 3px rgb(var(--glass-shadow) / 16%),
+      var(--lift);
+  }
+
+  .liquid-pill,
+  .cosmic-pill {
+    text-shadow: 0 1px 3px rgb(var(--glass-shadow) / 42%);
+  }
+
+  .liquid-pill-active {
+    color: #142e62;
+    text-shadow: none;
+    border: 1px solid rgb(255 255 255 / 85%);
+    border-bottom-color: #bad5f6;
+    background:
+      radial-gradient(ellipse 70% 82% at 23% 0%, white, transparent),
+      linear-gradient(158deg, #f3fbff, #deedff 70%, #cee5ff);
+    box-shadow:
+      inset 1px 1px 1px white,
+      inset -1px -2px 4px rgb(119 162 226 / 25%),
+      0 2px 7px rgb(var(--glass-shadow) / 32%);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  .starry-cta,
+  .sky-glass-cta {
+    position: relative;
+    overflow: hidden;
+    color: white;
+    text-shadow: 0 1px 3px rgb(6 21 67 / 38%);
+    border: 1px solid rgb(199 220 255 / 52%);
+    border-top-color: rgb(244 252 255 / 87%);
+    box-shadow:
+      inset 1px 1px 1px rgb(255 255 255 / 41%),
+      inset -1px -3px 7px rgb(15 25 89 / 30%),
+      0 2px 5px rgb(6 20 68 / 20%),
+      0 10px 24px rgb(var(--cta-glow) / 34%);
+  }
+
+  .starry-cta {
+    --cta-glow: 88 69 210;
+    background:
+      radial-gradient(1.6px circle at 10% 36%, #fff, transparent),
+      radial-gradient(1px circle at 21% 70%, #e3f6ff, transparent),
+      radial-gradient(2px circle at 83% 27%, #fff, transparent),
+      radial-gradient(1.2px circle at 91% 64%, #ffedb9, transparent),
+      radial-gradient(ellipse 58% 75% at 12% 0%, rgb(176 204 255 / 36%), transparent),
+      linear-gradient(115deg, #3448ba, #5143bf 47%, #6b4ad4 85%, #8467e2);
+  }
+
+  .sky-glass-cta {
+    --cta-glow: 46 126 222;
+    background:
+      radial-gradient(ellipse 76% 78% at 20% 0%, rgb(155 239 255 / 40%), transparent),
+      linear-gradient(161deg, rgb(30 119 194 / 96%), rgb(31 86 178 / 93%) 70%, rgb(65 130 202 / 95%));
+  }
+
+  .glass-bar-capsule,
+  .glass-bar-peak {
+    border: 1px solid rgb(232 247 255 / 65%);
+    background:
+      linear-gradient(90deg, transparent, rgb(255 255 255 / 28%) 18%, transparent 42%, rgb(24 56 155 / 16%)),
+      linear-gradient(var(--bar-palette));
+    box-shadow:
+      inset 1px 2px 3px rgb(255 255 255 / 65%),
+      0 5px 13px rgb(var(--bar-glow) / 24%);
+  }
+
+  .glass-bar-capsule {
+    --bar-palette: #f2fcff, #a8d8ffcc 46%, #669ef8a8;
+    --bar-glow: 42 138 243;
+  }
+
+  .glass-bar-peak {
+    --bar-palette: #ffe0d4, #ff87abd9 43%, #a589f7c7;
+    --bar-glow: 240 110 153;
+    border-color: rgb(255 231 233 / 80%);
+  }
+}
+
+/* Also covers translucent Electron windows without backdrop sampling. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :is(.liquid-glass, .liquid-glass-strong, .liquid-pill, .cosmic-glass, .cosmic-pill) {
+    --density: 93%;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :is(.liquid-glass, .liquid-glass-strong, .liquid-pill, .cosmic-glass, .cosmic-pill) {
+    --density: 100%;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+:where(button, a[href], [role="button"]):focus-visible {
+  outline: 2px solid #b4eeff;
+  outline-offset: 3px;
+}
+
+@media (hover: hover) {
+  :is(.starry-cta, .sky-glass-cta, .liquid-pill, .cosmic-pill):is(button, a[href], [role="button"]):not(:disabled, [aria-disabled="true"]):hover {
+    filter: brightness(1.07);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Independent scale preserves Tailwind positioning and inline transforms. */
+  :where(button, a[href], [role="button"]):is(
+    .starry-cta, .sky-glass-cta, .liquid-pill, .liquid-pill-active, .cosmic-pill,
+    .liquid-glass, .liquid-glass-strong, .cosmic-glass, .liquid-pill > button
+  ) {
+    transition:
+      scale 340ms cubic-bezier(0.22, 1.48, 0.36, 1),
+      translate 220ms ease-out, filter 160ms ease,
+      color 160ms ease, background-color 160ms ease,
+      border-color 160ms ease, box-shadow 200ms ease, opacity 160ms ease;
+
+    &:not(:disabled, [aria-disabled="true"]):active {
+      scale: 0.98;
+      transition-duration: 85ms;
+      transition-timing-function: ease-out;
+    }
+  }
+}
+
+.aurora-backdrop {
+  background:
+    radial-gradient(ellipse 58% 54% at 21% 28%, rgb(71 215 222 / 23%), transparent 72%),
+    radial-gradient(ellipse 46% 51% at 82% 40%, rgb(158 136 245 / 31%), transparent 75%),
+    radial-gradient(ellipse 56% 12% at 64% 72%, rgb(255 196 189 / 39%), transparent),
+    linear-gradient(180deg, var(--aurora-zenith), var(--aurora-mid) 50%, var(--aurora-horizon) 72%, #253f7c 81%, #0b173d);
+}
+
+.theme-midnight .aurora-backdrop {
+  background:
+    radial-gradient(ellipse 58% 45% at 19% 25%, rgb(56 189 248 / 10%), transparent),
+    radial-gradient(ellipse 70% 34% at 77% 72%, rgb(129 140 248 / 12%), transparent),
+    linear-gradient(180deg, #030612, #0a1332 72%, var(--midnight-bg));
+}
+
+@keyframes cosmicBreathe {
+  0%, 100% { scale: 0.96; opacity: 0.61; }
+  50% { scale: 1.06; opacity: 0.96; }
+}
+
+@keyframes starFloat {
+  0%, 100% { translate: 0 0; }
+  50% { translate: 0 -5px; }
+}
+
+@keyframes auroraDrift {
+  0%, 100% { translate: 0 0; scale: 1; opacity: 0.65; }
+  50% { translate: 16px 0; scale: 1 1.045; opacity: 0.9; }
+}
+
+.animate-cosmic-breathe {
+  animation: cosmicBreathe 4.5s ease-in-out infinite;
+}
+
+.animate-star-float {
+  animation: starFloat 5.6s ease-in-out infinite;
+}
+
+.animate-aurora-drift {
+  animation: auroraDrift 11s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Include inline keyframes in the reminder and focus views. */
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+
+  /* Suppress motion utilities without removing layout translations. */
+  [class*="hover:scale-"],
+  [class*="active:scale-"] {
+    scale: none !important;
+  }
+
+  [class*="hover:translate-"],
+  [class*="hover:-translate-"] {
+    translate: none !important;
+  }
+
+  [class*="hover:rotate-"] {
+    rotate: none !important;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgb(210 231 255 / 27%);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgb(229 242 255 / 45%);
+}

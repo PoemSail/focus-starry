@@ -1,0 +1,91 @@
+{
+  "name": "focus-starry",
+  "version": "1.0.0",
+  "description": "拾星专注 (FocusStarry) — 纯本地 Windows 防沉迷温柔暂停、45/5 番茄护眼专注监督与 3D 星空陪伴开源桌面端",
+  "author": "FocusStarry Contributors",
+  "license": "MIT",
+  "main": "dist-electron/main.cjs",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "dev:renderer": "vite",
+    "build:renderer": "vite build",
+    "build:electron": "node scripts/build-electron.mjs",
+    "build": "npm run build:renderer && npm run build:electron",
+    "start": "npm run build && electron .",
+    "electron": "electron .",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "audit:release": "node scripts/audit-release.mjs",
+    "pack:dir": "npm run build && electron-builder --win --dir",
+    "dist:win": "npm run build && electron-builder --win nsis zip"
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "three": "^0.176.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.7",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@types/three": "^0.176.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "electron": "^45.8.3",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.25.4",
+    "tailwindcss": "^4.1.7",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^5.1.2"
+  },
+  "build": {
+    "appId": "io.github.focus-starry.desktop",
+    "productName": "拾星专注",
+    "executableName": "FocusStarry",
+    "artifactName": "FocusStarry-Portable-${version}-win-${arch}.${ext}",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist-electron/**/*",
+      "dist-renderer/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "electron/scripts/win-guard.ps1",
+        "to": "scripts/win-guard.ps1"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/focus-starry.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "拾星专注",
+      "artifactName": "FocusStarry-Setup-${version}-win-${arch}.${ext}"
+    }
+  }
+}

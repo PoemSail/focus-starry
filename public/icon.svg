@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="45%" r="65%">
+      <stop offset="0%" stop-color="#141e46"/>
+      <stop offset="55%" stop-color="#080d22"/>
+      <stop offset="100%" stop-color="#03050d"/>
+    </radialGradient>
+    <radialGradient id="starGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="1"/>
+      <stop offset="30%" stop-color="#93c5fd" stop-opacity="0.85"/>
+      <stop offset="65%" stop-color="#6366f1" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
+  <circle cx="128" cy="128" r="78" fill="url(#starGlow)"/>
+  <path d="M128 46 L140 112 L206 128 L140 144 L128 210 L116 144 L50 128 L116 112 Z" fill="#f8fafc"/>
+  <circle cx="64" cy="68" r="3.5" fill="#bae6fd" opacity="0.85"/>
+  <circle cx="194" cy="76" r="2.5" fill="#fde68a" opacity="0.9"/>
+  <circle cx="184" cy="188" r="3" fill="#c4b5fd" opacity="0.8"/>
+  <circle cx="72" cy="184" r="2" fill="#e0f2fe" opacity="0.7"/>
+</svg>
