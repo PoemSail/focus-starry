@@ -87,7 +87,9 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({ state, runti
   const activeAnimal: CompanionAnimal = state.settings.companionAnimal ?? 'cat';
   const showConstellationArt = state.settings.showConstellationArt ?? true;
   const privacyRedactTitles = state.supervision.privacyRedactTitles ?? false;
+  const isLinux = runtime?.platform === 'linux';
   const sessionOnlyPassword = runtime?.webDav.hasPassword && !runtime.webDav.encryptionAvailable;
+  const [promptSavedToast, setPromptSavedToast] = useState(false);
 
   const buildWebDavPatch = (): Partial<WebDavConfig> => ({
     enabled: webDavEnabled,
@@ -109,7 +111,7 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({ state, runti
       }
       const saved = await client.saveWebDavConfig(buildWebDavPatch());
       if (!saved) {
-        setWebDavMsg({ ok: false, text: '请在 Windows 原生桌面端保存 WebDAV 配置' });
+        setWebDavMsg({ ok: false, text: '请在原生桌面端保存 WebDAV 配置' });
         return;
       }
       setWebDavPass('');
@@ -247,17 +249,42 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({ state, runti
         </div>
 
         <div className="space-y-2.5">
-          <label className="text-xs font-medium text-white/85">默认拦截警醒文案</label>
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-xs font-medium text-white/85">默认拦截警醒文案</label>
+            {promptSavedToast && (
+              <span className="text-[11px] text-emerald-200 flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                已保存
+              </span>
+            )}
+          </div>
           <div className="flex gap-2">
             <input
               type="text"
               value={defaultPrompt}
               onChange={(e) => setDefaultPrompt(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  void client
+                    .updateSettings({ defaultPrompt: defaultPrompt.trim() || '现在是必须打开吗？' })
+                    .then(() => {
+                      setPromptSavedToast(true);
+                      window.setTimeout(() => setPromptSavedToast(false), 1800);
+                    });
+                }
+              }}
               className="flex-1 rounded-2xl bg-white/10 border border-white/25 px-3.5 py-2.5 text-sm text-white placeholder:text-white/45 focus:outline-none focus:border-white/60"
             />
             <button
               type="button"
-              onClick={() => void client.updateSettings({ defaultPrompt: defaultPrompt.trim() || '现在是必须打开吗？' })}
+              onClick={() =>
+                void client
+                  .updateSettings({ defaultPrompt: defaultPrompt.trim() || '现在是必须打开吗？' })
+                  .then(() => {
+                    setPromptSavedToast(true);
+                    window.setTimeout(() => setPromptSavedToast(false), 1800);
+                  })
+              }
               className="liquid-pill hover:bg-white/25 px-4 py-2 rounded-2xl text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
@@ -310,14 +337,16 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({ state, runti
             },
             {
               key: 'minimizeToTray' as const,
-              title: '关闭收起到托盘',
-              desc: '点右上角 × 继续后台守护微信 / QQ',
+              title: '收起到系统托盘',
+              desc: '点右上角 − 或 × 均收起到托盘，继续后台守护',
               value: state.settings.minimizeToTray,
             },
             {
               key: 'launchOnStartup' as const,
               title: '开机自动启动',
-              desc: 'Windows 登录时静默拉起守护',
+              desc: isLinux
+                ? 'Linux 桌面登录时自动拉起守护（~/.config/autostart）'
+                : '系统登录时静默拉起守护',
               value: state.settings.launchOnStartup,
             },
           ].map((opt) => (
@@ -491,7 +520,9 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({ state, runti
         </div>
 
         <p className="text-xs leading-relaxed text-white/75">
-          仅支持 HTTPS。应用密码通过 Windows DPAPI 加密后保存在本机，更换服务器或账号时请重新输入。
+          {isLinux
+            ? '仅支持 HTTPS。应用密码优先通过系统钥匙串（GNOME Keyring / KWallet）加密保存在本机；若当前环境无钥匙串，仅驻留本次会话内存，绝不明文落盘。'
+            : '仅支持 HTTPS。应用密码通过系统加密服务（Windows DPAPI / Linux 钥匙串）加密后保存在本机，更换服务器或账号时请重新输入。'}
         </p>
         {sessionOnlyPassword && (
           <p role="status" className="text-xs text-amber-100">

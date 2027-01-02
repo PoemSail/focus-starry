@@ -17,7 +17,7 @@ export const CANONICAL_GUARD_APPS: CanonicalGuardAppDef[] = [
     canonicalId: 'wechat',
     displayName: '微信',
     primaryProcess: 'weixin.exe',
-    aliases: ['weixin.exe', 'wechat.exe'],
+    aliases: ['weixin.exe', 'wechat.exe', 'weixin', 'wechat', 'wechat-universal'],
     defaultLimitMinutes: 30,
     defaultMaxOpens: 8,
     defaultBreathingSeconds: 3,
@@ -28,7 +28,7 @@ export const CANONICAL_GUARD_APPS: CanonicalGuardAppDef[] = [
     canonicalId: 'qq',
     displayName: 'QQ',
     primaryProcess: 'qq.exe',
-    aliases: ['qq.exe', 'qqnt.exe', 'tim.exe'],
+    aliases: ['qq.exe', 'qqnt.exe', 'tim.exe', 'qq', 'linuxqq', 'qqnt'],
     defaultLimitMinutes: 30,
     defaultMaxOpens: 8,
     defaultBreathingSeconds: 3,
@@ -39,7 +39,7 @@ export const CANONICAL_GUARD_APPS: CanonicalGuardAppDef[] = [
     canonicalId: 'bilibili',
     displayName: '哔哩哔哩',
     primaryProcess: 'bilibili.exe',
-    aliases: ['bilibili.exe'],
+    aliases: ['bilibili.exe', 'bilibili'],
     defaultLimitMinutes: 30,
     defaultMaxOpens: 5,
     defaultBreathingSeconds: 3,
@@ -50,7 +50,7 @@ export const CANONICAL_GUARD_APPS: CanonicalGuardAppDef[] = [
     canonicalId: 'douyin',
     displayName: '抖音',
     primaryProcess: 'douyin.exe',
-    aliases: ['douyin.exe'],
+    aliases: ['douyin.exe', 'douyin'],
     defaultLimitMinutes: 20,
     defaultMaxOpens: 5,
     defaultBreathingSeconds: 4,
@@ -61,7 +61,7 @@ export const CANONICAL_GUARD_APPS: CanonicalGuardAppDef[] = [
     canonicalId: 'steam',
     displayName: 'Steam',
     primaryProcess: 'steam.exe',
-    aliases: ['steam.exe', 'steamwebhelper.exe'],
+    aliases: ['steam.exe', 'steamwebhelper.exe', 'steam', 'steamwebhelper'],
     defaultLimitMinutes: 60,
     defaultMaxOpens: 3,
     defaultBreathingSeconds: 4,
@@ -72,7 +72,7 @@ export const CANONICAL_GUARD_APPS: CanonicalGuardAppDef[] = [
     canonicalId: 'cloudmusic',
     displayName: '网易云音乐',
     primaryProcess: 'cloudmusic.exe',
-    aliases: ['cloudmusic.exe'],
+    aliases: ['cloudmusic.exe', 'netease-cloud-music', 'cloudmusic'],
     defaultLimitMinutes: 45,
     defaultMaxOpens: 6,
     defaultBreathingSeconds: 2,
@@ -95,8 +95,16 @@ export const CANONICAL_GUARD_APPS: CanonicalGuardAppDef[] = [
 const ALIAS_TO_DEF = new Map<string, CanonicalGuardAppDef>();
 for (const def of CANONICAL_GUARD_APPS) {
   for (const alias of def.aliases) {
-    ALIAS_TO_DEF.set(alias.toLowerCase(), def);
+    const lower = alias.toLowerCase();
+    ALIAS_TO_DEF.set(lower, def);
+    const bare = lower.endsWith('.exe') ? lower.slice(0, -4) : lower;
+    if (bare) ALIAS_TO_DEF.set(bare, def);
   }
+}
+
+function stripExeSuffix(raw: string): string {
+  const clean = (raw || '').trim().toLowerCase();
+  return clean.endsWith('.exe') ? clean.slice(0, -4) : clean;
 }
 
 export function normalizeProcessName(raw: string): string {
@@ -106,7 +114,9 @@ export function normalizeProcessName(raw: string): string {
 }
 
 export function resolveCanonicalApp(processName: string): CanonicalGuardAppDef | null {
-  return ALIAS_TO_DEF.get(normalizeProcessName(processName)) ?? null;
+  const clean = (processName || '').trim().toLowerCase();
+  if (!clean) return null;
+  return ALIAS_TO_DEF.get(clean) ?? ALIAS_TO_DEF.get(stripExeSuffix(clean)) ?? null;
 }
 
 export function getCanonicalIdentity(processName: string): string {
@@ -116,17 +126,21 @@ export function getCanonicalIdentity(processName: string): string {
 
 export function getAllAliasesForRule(rule: Pick<GuardRule, 'processName' | 'processAliases'>): string[] {
   const set = new Set<string>();
-  const primary = normalizeProcessName(rule.processName);
-  if (primary) set.add(primary);
+  const addBoth = (name: string) => {
+    const norm = normalizeProcessName(name);
+    if (norm) set.add(norm);
+    const bare = stripExeSuffix(name);
+    if (bare) set.add(bare);
+  };
+  addBoth(rule.processName);
   if (rule.processAliases) {
     for (const a of rule.processAliases) {
-      const n = normalizeProcessName(a);
-      if (n) set.add(n);
+      addBoth(a);
     }
   }
-  const canonical = resolveCanonicalApp(primary);
+  const canonical = resolveCanonicalApp(rule.processName);
   if (canonical) {
-    for (const a of canonical.aliases) set.add(a);
+    for (const a of canonical.aliases) addBoth(a);
   }
   return Array.from(set);
 }

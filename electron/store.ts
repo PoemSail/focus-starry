@@ -47,11 +47,41 @@ function validateServer(config: WebDavConfig): boolean {
   return false;
 }
 
-function atomicWriteJson(filePath: string, data: unknown): void {
+function atomicWriteJson(filePath: string, data: unknown, keepBackup = false): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const serialized = JSON.stringify(data, null, 2);
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tmpPath, filePath);
+  fs.writeFileSync(tmpPath, serialized, 'utf8');
+
+  if (keepBackup && fs.existsSync(filePath)) {
+    try {
+      fs.copyFileSync(filePath, `${filePath}.bak`);
+    } catch {}
+  }
+
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      fs.renameSync(tmpPath, filePath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') break;
+    }
+  }
+
+  try {
+    fs.writeFileSync(filePath, serialized, 'utf8');
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {}
+  } catch {
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {}
+    throw lastErr;
+  }
 }
 
 export class StateStore {
@@ -69,31 +99,60 @@ export class StateStore {
     this.webDavConfig = this.loadWebDav();
   }
 
+  private hydrateState(parsed: Partial<AppState>): AppState {
+    const prefix = process.platform === 'linux' ? 'linux' : 'win';
+    const base = createInitialState(parsed.deviceId || `${prefix}-${crypto.randomUUID().slice(0, 8)}`);
+    return {
+      ...base,
+      ...parsed,
+      restDays: { ...base.restDays, ...(parsed.restDays ?? {}) },
+      settings: { ...base.settings, ...(parsed.settings ?? {}) },
+      supervision: { ...base.supervision, ...(parsed.supervision ?? {}) },
+      stars: Array.isArray(parsed.stars) ? parsed.stars : [],
+      sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+      interceptions: Array.isArray(parsed.interceptions) ? parsed.interceptions : [],
+      rules: Array.isArray(parsed.rules) ? parsed.rules : base.rules,
+      positiveApps: Array.isArray(parsed.positiveApps) ? parsed.positiveApps : base.positiveApps,
+      schedules: Array.isArray(parsed.schedules) ? parsed.schedules : base.schedules,
+      tags: Array.isArray(parsed.tags) && parsed.tags.length > 0 ? parsed.tags : base.tags,
+    };
+  }
+
   private loadState(): AppState {
-    try {
-      if (fs.existsSync(this.statePath)) {
-        const raw = fs.readFileSync(this.statePath, 'utf8');
-        const parsed = JSON.parse(raw) as Partial<AppState>;
-        const base = createInitialState(parsed.deviceId || `win-${crypto.randomUUID().slice(0, 8)}`);
-        return {
-          ...base,
-          ...parsed,
-          restDays: { ...base.restDays, ...(parsed.restDays ?? {}) },
-          settings: { ...base.settings, ...(parsed.settings ?? {}) },
-          supervision: { ...base.supervision, ...(parsed.supervision ?? {}) },
-          stars: Array.isArray(parsed.stars) ? parsed.stars : [],
-          sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
-          interceptions: Array.isArray(parsed.interceptions) ? parsed.interceptions : [],
-          rules: Array.isArray(parsed.rules) && parsed.rules.length > 0 ? parsed.rules : base.rules,
-          positiveApps: Array.isArray(parsed.positiveApps) && parsed.positiveApps.length > 0 ? parsed.positiveApps : base.positiveApps,
-          schedules: Array.isArray(parsed.schedules) && parsed.schedules.length > 0 ? parsed.schedules : base.schedules,
-          tags: Array.isArray(parsed.tags) && parsed.tags.length > 0 ? parsed.tags : base.tags,
-        };
+    const tryRead = (filePath: string): Partial<AppState> | null => {
+      if (!fs.existsSync(filePath)) return null;
+      const raw = fs.readFileSync(filePath, 'utf8');
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('State file root is not a JSON object');
       }
+      return parsed as Partial<AppState>;
+    };
+
+    try {
+      const parsed = tryRead(this.statePath);
+      if (parsed) return this.hydrateState(parsed);
     } catch (err) {
-      console.error('[StateStore] Failed to load state, falling back to initial state:', err);
+      console.error('[StateStore] Failed to load primary state file:', err);
+      try {
+        const corruptPath = `${this.statePath}.corrupt-${Date.now()}`;
+        fs.copyFileSync(this.statePath, corruptPath);
+      } catch {}
+
+      try {
+        const backup = tryRead(`${this.statePath}.bak`);
+        if (backup) {
+          const recovered = this.hydrateState(backup);
+          atomicWriteJson(this.statePath, recovered, false);
+          return recovered;
+        }
+      } catch (bakErr) {
+        console.error('[StateStore] Rolling backup recovery also failed:', bakErr);
+      }
     }
-    const fresh = createInitialState(`win-${crypto.randomUUID().slice(0, 8)}`);
+
+    const prefix = process.platform === 'linux' ? 'linux' : 'win';
+    const fresh = createInitialState(`${prefix}-${crypto.randomUUID().slice(0, 8)}`);
     this.saveState(fresh);
     return fresh;
   }
@@ -159,7 +218,7 @@ export class StateStore {
 
   saveState(next: AppState): AppState {
     this.state = next;
-    atomicWriteJson(this.statePath, this.state);
+    atomicWriteJson(this.statePath, this.state, true);
     return this.state;
   }
 

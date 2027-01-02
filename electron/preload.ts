@@ -83,6 +83,8 @@ export interface ElectronFocusStarryAPI {
   getPendingInterception: () => Promise<InterceptionPromptPayload | null>;
   subscribeInterceptionPrompt: (cb: (payload: InterceptionPromptPayload) => void) => () => void;
   subscribeInterceptionClear: (cb: () => void) => () => void;
+  subscribeInterceptionHotkey: (cb: (action: 'resist') => void) => () => void;
+  setInterceptionStage: (stage: 'pause' | 'unlock') => Promise<void>;
   notifyInterceptionReady: (promptId: number) => Promise<void>;
   submitInterceptionDecision: (decision: InterceptionDecision) => Promise<{ state: AppState; star?: StarRecord }>;
   endTempUnlockEarly: (processName: string) => Promise<{ state: AppState; star?: StarRecord }>;
@@ -101,6 +103,9 @@ export interface ElectronFocusStarryAPI {
   windowClose: () => Promise<void>;
   openMainWindow: (tab?: string) => Promise<void>;
   subscribeNavigateTab: (cb: (tab: string) => void) => () => void;
+  startCapsuleDrag: () => void;
+  moveCapsuleDrag: () => void;
+  endCapsuleDrag: () => void;
 }
 
 const api: ElectronFocusStarryAPI = {
@@ -175,6 +180,12 @@ const api: ElectronFocusStarryAPI = {
     ipcRenderer.on('interception:clear', handler);
     return () => ipcRenderer.removeListener('interception:clear', handler);
   },
+  subscribeInterceptionHotkey: (cb) => {
+    const handler = (_ev: Electron.IpcRendererEvent, action: 'resist') => cb(action);
+    ipcRenderer.on('interception:hotkey', handler);
+    return () => ipcRenderer.removeListener('interception:hotkey', handler);
+  },
+  setInterceptionStage: (stage) => ipcRenderer.invoke('interception:setStage', stage),
   notifyInterceptionReady: (promptId) => ipcRenderer.invoke('interception:ready', promptId),
   submitInterceptionDecision: (decision) => ipcRenderer.invoke('interception:decide', decision),
   endTempUnlockEarly: (processName) => ipcRenderer.invoke('unlock:endEarly', processName),
@@ -195,6 +206,9 @@ const api: ElectronFocusStarryAPI = {
     ipcRenderer.on('app:navigateTab', handler);
     return () => ipcRenderer.removeListener('app:navigateTab', handler);
   },
+  startCapsuleDrag: () => ipcRenderer.send('capsule:dragStart'),
+  moveCapsuleDrag: () => ipcRenderer.send('capsule:dragMove'),
+  endCapsuleDrag: () => ipcRenderer.send('capsule:dragEnd'),
 };
 
 contextBridge.exposeInMainWorld('focusStarry', api);

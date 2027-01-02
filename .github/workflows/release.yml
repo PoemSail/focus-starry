@@ -1,4 +1,4 @@
-name: Build & Release Windows
+name: Build & Release (Windows + Linux)
 
 on:
   push:
@@ -34,25 +34,72 @@ jobs:
       - name: Build Windows NSIS installer & Portable ZIP
         run: npm run dist:win
 
-      - name: Generate SHA256SUMS.txt
-        shell: pwsh
-        run: |
-          $files = Get-ChildItem -Path release -File | Where-Object { $_.Extension -in @('.exe', '.zip') }
-          $lines = foreach ($f in $files) {
-            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $($f.Name)"
-          }
-          $lines | Set-Content -Path release/SHA256SUMS.txt -Encoding UTF8
-          Get-Content release/SHA256SUMS.txt
-
-      - name: Upload build artifacts
+      - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: focus-starry-windows-release
+          name: release-windows
+          if-no-files-found: error
           path: |
             release/*.exe
             release/*.zip
-            release/SHA256SUMS.txt
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck, test & privacy/security audit
+        run: |
+          npm run typecheck
+          npm test
+          npm run audit:release
+
+      - name: Build Linux deb, AppImage & tar.gz
+        run: npm run dist:linux
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          if-no-files-found: error
+          path: |
+            release/*.deb
+            release/*.AppImage
+            release/*.tar.gz
+
+  publish-release:
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd dist-release
+          ls -lh
+          sha256sum *.exe *.zip *.deb *.AppImage *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload combined release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: focus-starry-all-platforms-release
+          path: dist-release/*
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -60,6 +107,9 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            release/*.exe
-            release/*.zip
-            release/SHA256SUMS.txt
+            dist-release/*.exe
+            dist-release/*.zip
+            dist-release/*.deb
+            dist-release/*.AppImage
+            dist-release/*.tar.gz
+            dist-release/SHA256SUMS.txt

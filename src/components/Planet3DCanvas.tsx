@@ -816,6 +816,13 @@ export const Planet3DCanvas: React.FC<Planet3DCanvasProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [webglError, setWebglError] = useState(false);
+  const lockedRef = useRef(locked);
+  lockedRef.current = locked;
+  const applyLockedVisualRef = useRef<((isLocked: boolean) => void) | null>(null);
+
+  useEffect(() => {
+    applyLockedVisualRef.current?.(locked);
+  }, [locked]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -854,26 +861,28 @@ export const Planet3DCanvas: React.FC<Planet3DCanvasProps> = ({
     camera.position.set(0, 0, computeSafeCameraDistance(planet, radius, fov, initAspect));
     camera.lookAt(0, 0, 0);
 
-    // Lighting: warm directional sunlight + cool twilight ambient + atmospheric rim back-fill
+    const initLocked = lockedRef.current;
+    // Lighting: single warm solar key + soft hemisphere fill + gentle grazing rim (no opposing dark crease)
     const sunDir = new THREE.Vector3(5.2, 2.5, 4.6).normalize();
     const sunLight = new THREE.DirectionalLight(
-      locked ? 0x64748b : 0xfff9f0,
-      locked ? 0.9 : 2.55
+      initLocked ? 0x64748b : 0xfff9f0,
+      initLocked ? 0.92 : 2.55
     );
     sunLight.position.copy(sunDir).multiplyScalar(14);
     scene.add(sunLight);
 
-    const ambientLight = new THREE.AmbientLight(
-      locked ? 0x1e293b : 0x3b4d78,
-      locked ? 0.44 : 0.52
+    const hemiLight = new THREE.HemisphereLight(
+      initLocked ? 0x334155 : 0x6076a8,
+      initLocked ? 0x0f172a : 0x162244,
+      initLocked ? 0.46 : 0.62
     );
-    scene.add(ambientLight);
+    scene.add(hemiLight);
 
     const rimLight = new THREE.DirectionalLight(
-      locked ? 0x475569 : new THREE.Color(planet.atmosphereColor).getHex(),
-      locked ? 0.55 : 0.62
+      initLocked ? 0x475569 : new THREE.Color(planet.atmosphereColor).getHex(),
+      initLocked ? 0.14 : 0.16
     );
-    rimLight.position.set(-5.2, -2.0, -4.6);
+    rimLight.position.set(-4.2, 2.8, -5.0);
     scene.add(rimLight);
 
     // Subtle deep-space background stars
@@ -987,9 +996,9 @@ export const Planet3DCanvas: React.FC<Planet3DCanvasProps> = ({
     const planetMat = new THREE.MeshStandardMaterial({
       map: surfaceTex,
       bumpMap: bumpTex,
-      bumpScale: locked ? bumpScale * 0.65 : bumpScale,
+      bumpScale: initLocked ? bumpScale * 0.65 : bumpScale,
       roughnessMap: roughTex ?? undefined,
-      color: locked ? new THREE.Color('#2d374c') : new THREE.Color('#ffffff'),
+      color: initLocked ? new THREE.Color('#2d374c') : new THREE.Color('#ffffff'),
       roughness: roughTex
         ? 1.0
         : planet.surfaceStyle === 'cratered'
@@ -997,13 +1006,14 @@ export const Planet3DCanvas: React.FC<Planet3DCanvasProps> = ({
           : planet.surfaceStyle === 'mars'
             ? 0.86
             : 0.78,
-      metalness: planet.surfaceStyle === 'earth' && !locked ? 0.07 : 0.04,
+      metalness: planet.surfaceStyle === 'earth' && !initLocked ? 0.07 : 0.04,
     });
     const planetMesh = new THREE.Mesh(planetGeom, planetMat);
     spinGroup.add(planetMesh);
 
     // 1b. Earth swirling translucent 1024x512 cloud layer
     let cloudMesh: THREE.Mesh | null = null;
+    let cloudMat: THREE.MeshStandardMaterial | null = null;
     if (planet.surfaceStyle === 'earth') {
       const cloudCanvas = getEarthCloudCanvas();
       const cloudTex = new THREE.CanvasTexture(cloudCanvas);
@@ -1013,20 +1023,20 @@ export const Planet3DCanvas: React.FC<Planet3DCanvasProps> = ({
       cloudTex.needsUpdate = true;
 
       const cloudGeom = new THREE.SphereGeometry(radius * 1.016, 64, 48);
-      const cloudMat = new THREE.MeshStandardMaterial({
+      cloudMat = new THREE.MeshStandardMaterial({
         map: cloudTex,
         transparent: true,
-        opacity: locked ? 0.20 : 0.84,
+        opacity: initLocked ? 0.20 : 0.84,
         depthWrite: false,
         roughness: 0.94,
-        color: locked ? new THREE.Color('#475569') : new THREE.Color('#ffffff'),
+        color: initLocked ? new THREE.Color('#475569') : new THREE.Color('#ffffff'),
       });
       cloudMesh = new THREE.Mesh(cloudGeom, cloudMat);
       tiltGroup.add(cloudMesh);
     }
 
     // 2. Custom Fresnel Atmospheric Rim Glow Shell (BackSide outer halo + FrontSide scattering)
-    const atmoColor = locked
+    const atmoColor = initLocked
       ? new THREE.Color('#64748b')
       : new THREE.Color(planet.atmosphereColor);
 
@@ -1037,9 +1047,9 @@ export const Planet3DCanvas: React.FC<Planet3DCanvasProps> = ({
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       uniforms: {
-        uColor: { value: atmoColor },
+        uColor: { value: atmoColor.clone() },
         uSunDir: { value: sunDir.clone() },
-        uIntensity: { value: locked ? 0.42 : 0.95 },
+        uIntensity: { value: initLocked ? 0.42 : 0.95 },
       },
       vertexShader: /* glsl */ `
         varying vec3 vNormalView;
@@ -1078,9 +1088,9 @@ export const Planet3DCanvas: React.FC<Planet3DCanvasProps> = ({
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       uniforms: {
-        uColor: { value: atmoColor },
+        uColor: { value: atmoColor.clone() },
         uSunDir: { value: sunDir.clone() },
-        uIntensity: { value: locked ? 0.36 : 0.56 },
+        uIntensity: { value: initLocked ? 0.36 : 0.56 },
       },
       vertexShader: /* glsl */ `
         varying vec3 vNormalView;
@@ -1112,6 +1122,7 @@ export const Planet3DCanvas: React.FC<Planet3DCanvasProps> = ({
     orbitGroup.add(innerAtmoMesh);
 
     // 3. Silky Planetary Rings (Saturn & Uranus) with 1024px crisp Cassini division, ice phase sheen & planet shadow
+    let ringMat: THREE.ShaderMaterial | null = null;
     if (planet.hasRings) {
       const innerR = radius * (planet.surfaceStyle === 'ice' ? 1.42 : 1.30);
       const outerR = radius * (planet.surfaceStyle === 'ice' ? 1.98 : 2.38);
@@ -1121,7 +1132,7 @@ export const Planet3DCanvas: React.FC<Planet3DCanvasProps> = ({
       ringTex.anisotropy = maxAniso;
       ringTex.needsUpdate = true;
 
-      const ringMat = new THREE.ShaderMaterial({
+      ringMat = new THREE.ShaderMaterial({
         side: THREE.DoubleSide,
         transparent: true,
         depthWrite: false,
@@ -1129,8 +1140,8 @@ export const Planet3DCanvas: React.FC<Planet3DCanvasProps> = ({
           uMap: { value: ringTex },
           uSunDir: { value: sunDir.clone() },
           uPlanetRadius: { value: radius },
-          uTint: { value: locked ? new THREE.Color('#475569') : new THREE.Color('#ffffff') },
-          uOpacity: { value: locked ? 0.38 : 0.94 },
+          uTint: { value: initLocked ? new THREE.Color('#475569') : new THREE.Color('#ffffff') },
+          uOpacity: { value: initLocked ? 0.38 : 0.94 },
         },
         vertexShader: /* glsl */ `
           varying vec2 vUv;
@@ -1248,10 +1259,44 @@ export const Planet3DCanvas: React.FC<Planet3DCanvasProps> = ({
     });
     resizeObserver.observe(container);
 
+    applyLockedVisualRef.current = (isLocked: boolean) => {
+      sunLight.color.setHex(isLocked ? 0x64748b : 0xfff9f0);
+      sunLight.intensity = isLocked ? 0.92 : 2.55;
+      hemiLight.color.setHex(isLocked ? 0x334155 : 0x6076a8);
+      hemiLight.groundColor.setHex(isLocked ? 0x0f172a : 0x162244);
+      hemiLight.intensity = isLocked ? 0.46 : 0.62;
+      rimLight.color.setHex(isLocked ? 0x475569 : new THREE.Color(planet.atmosphereColor).getHex());
+      rimLight.intensity = isLocked ? 0.14 : 0.16;
+
+      planetMat.bumpScale = isLocked ? bumpScale * 0.65 : bumpScale;
+      planetMat.color.set(isLocked ? '#2d374c' : '#ffffff');
+      planetMat.metalness = planet.surfaceStyle === 'earth' && !isLocked ? 0.07 : 0.04;
+      planetMat.needsUpdate = true;
+
+      if (cloudMat) {
+        cloudMat.opacity = isLocked ? 0.20 : 0.84;
+        cloudMat.color.set(isLocked ? '#475569' : '#ffffff');
+      }
+      const nextAtmo = isLocked ? new THREE.Color('#64748b') : new THREE.Color(planet.atmosphereColor);
+      outerAtmoMat.uniforms.uColor.value.copy(nextAtmo);
+      outerAtmoMat.uniforms.uIntensity.value = isLocked ? 0.42 : 0.95;
+      innerAtmoMat.uniforms.uColor.value.copy(nextAtmo);
+      innerAtmoMat.uniforms.uIntensity.value = isLocked ? 0.36 : 0.56;
+      if (ringMat) {
+        ringMat.uniforms.uTint.value.set(isLocked ? '#475569' : '#ffffff');
+        ringMat.uniforms.uOpacity.value = isLocked ? 0.38 : 0.94;
+      }
+    };
+
     let rafId = 0;
     let prev = performance.now() * 0.001;
+    let contextLost = false;
 
     const animate = () => {
+      if (document.hidden || contextLost) {
+        rafId = 0;
+        return;
+      }
       rafId = requestAnimationFrame(animate);
       const now = performance.now() * 0.001;
       const dt = Math.min(0.05, Math.max(0.001, now - prev));
@@ -1260,7 +1305,7 @@ export const Planet3DCanvas: React.FC<Planet3DCanvasProps> = ({
       bgMat.uniforms.uTime.value = now;
 
       // Continuous planetary axial rotation
-      const spinRate = planet.rotationSpeed * (locked ? 0.55 : 1.0);
+      const spinRate = planet.rotationSpeed * (lockedRef.current ? 0.55 : 1.0);
       spinGroup.rotation.y += spinRate * dt;
       if (cloudMesh) {
         cloudMesh.rotation.y += spinRate * 1.24 * dt;
@@ -1278,10 +1323,49 @@ export const Planet3DCanvas: React.FC<Planet3DCanvasProps> = ({
       renderer.render(scene, camera);
     };
 
-    rafId = requestAnimationFrame(animate);
+    const resumeLoop = () => {
+      if (!document.hidden && !contextLost && rafId === 0) {
+        prev = performance.now() * 0.001;
+        rafId = requestAnimationFrame(animate);
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        resumeLoop();
+      }
+    };
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      contextLost = true;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+    const onContextRestored = () => {
+      contextLost = false;
+      resumeLoop();
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    dom.addEventListener('webglcontextlost', onContextLost);
+    dom.addEventListener('webglcontextrestored', onContextRestored);
+
+    if (!document.hidden) {
+      rafId = requestAnimationFrame(animate);
+    }
 
     return () => {
-      cancelAnimationFrame(rafId);
+      applyLockedVisualRef.current = null;
+      if (rafId) cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onVisibility);
+      dom.removeEventListener('webglcontextlost', onContextLost);
+      dom.removeEventListener('webglcontextrestored', onContextRestored);
       resizeObserver.disconnect();
       dom.removeEventListener('pointerdown', onPointerDown);
       dom.removeEventListener('pointermove', onPointerMove);
@@ -1294,7 +1378,7 @@ export const Planet3DCanvas: React.FC<Planet3DCanvasProps> = ({
         container.removeChild(dom);
       }
     };
-  }, [planet, locked]);
+  }, [planet]);
 
   return (
     <div

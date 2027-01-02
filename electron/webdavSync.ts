@@ -3,6 +3,7 @@ import { mergeAppStates, omitExecutablePaths, type MergeSummary } from '../share
 
 interface WebDavOptions {
   allowLoopbackHttp?: boolean;
+  getFreshLocalState?: () => AppState;
 }
 
 const MAX_REMOTE_BYTES = 16 * 1024 * 1024;
@@ -182,10 +183,11 @@ export async function syncWithWebDav(
       return { ok: false, message: `拉取远端数据失败 (HTTP ${getRes.status})` };
     }
 
+    const baseForMerge = options?.getFreshLocalState ? options.getFreshLocalState() : localState;
     const summary = remoteState
-      ? mergeAppStates(localState, remoteState, { preserveLocalDesktopSettings: true })
+      ? mergeAppStates(baseForMerge, remoteState, { preserveLocalDesktopSettings: true })
       : {
-          merged: localState,
+          merged: baseForMerge,
           changed: false,
           addedStars: 0,
           addedSessions: 0,

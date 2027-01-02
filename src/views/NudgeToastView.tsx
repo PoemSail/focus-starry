@@ -66,7 +66,7 @@ export const NudgeToastView: React.FC = () => {
   const hasRuleToken = Boolean(nudge.ruleToken && nudge.ruleToken.trim().length > 0);
 
   return (
-    <div className="w-full h-full p-2.5 flex items-center justify-center bg-transparent select-none overflow-hidden">
+    <div className="w-full h-full p-2 flex items-center justify-center bg-transparent select-none overflow-hidden">
       <style>{`
         @keyframes nudgeSlideIn {
           0% { opacity: 0; transform: translateY(10px) scale(0.97); }
@@ -80,10 +80,8 @@ export const NudgeToastView: React.FC = () => {
       `}</style>
 
       <div
-        className="relative w-full rounded-[22px] border border-rose-300/32 bg-[#0a1226]/92 px-4 py-3.5 text-slate-50 shadow-[0_18px_42px_rgba(4,8,24,0.68),0_0_24px_rgba(244,63,94,0.16),inset_0_1px_0_rgba(255,255,255,0.18)] overflow-hidden"
+        className="relative w-full rounded-[22px] border border-rose-300/35 bg-[#0a1226]/95 px-4 py-3.5 text-slate-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] overflow-hidden"
         style={{
-          backdropFilter: 'blur(26px) saturate(160%)',
-          WebkitBackdropFilter: 'blur(26px) saturate(160%)',
           animation: 'nudgeSlideIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards',
         }}
       >

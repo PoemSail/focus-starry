@@ -39,22 +39,36 @@ export const DEFAULT_SCHEDULES: ScheduleShield[] = [
 ];
 
 export const PROCESS_ALIAS_GROUPS: Record<string, string[]> = {
-  'wechat.exe': ['wechat.exe', 'weixin.exe'],
-  'weixin.exe': ['weixin.exe', 'wechat.exe'],
-  'qq.exe': ['qq.exe', 'qqnt.exe', 'tim.exe'],
-  'qqnt.exe': ['qqnt.exe', 'qq.exe', 'tim.exe'],
-  'steam.exe': ['steam.exe', 'steamwebhelper.exe'],
+  'wechat.exe': ['wechat.exe', 'weixin.exe', 'wechat', 'weixin', 'wechat-universal'],
+  'weixin.exe': ['weixin.exe', 'wechat.exe', 'weixin', 'wechat', 'wechat-universal'],
+  'qq.exe': ['qq.exe', 'qqnt.exe', 'tim.exe', 'qq', 'linuxqq', 'qqnt'],
+  'qqnt.exe': ['qqnt.exe', 'qq.exe', 'tim.exe', 'qq', 'linuxqq', 'qqnt'],
+  'bilibili.exe': ['bilibili.exe', 'bilibili'],
+  'steam.exe': ['steam.exe', 'steamwebhelper.exe', 'steam', 'steamwebhelper'],
 };
+
+function stripExe(name: string): string {
+  const clean = name.trim().toLowerCase();
+  return clean.endsWith('.exe') ? clean.slice(0, -4) : clean;
+}
 
 export function matchesGuardRule(rule: GuardRule, processName: string): boolean {
   if (rule.deleted) return false;
   const target = processName.trim().toLowerCase();
   if (!target) return false;
+  const targetBare = stripExe(target);
   const primary = rule.processName.trim().toLowerCase();
-  if (primary === target) return true;
-  if (rule.processAliases?.some((a) => a.trim().toLowerCase() === target)) return true;
-  const builtIn = PROCESS_ALIAS_GROUPS[primary];
-  if (builtIn && builtIn.includes(target)) return true;
+  if (primary === target || stripExe(primary) === targetBare) return true;
+  if (
+    rule.processAliases?.some((a) => {
+      const al = a.trim().toLowerCase();
+      return al === target || stripExe(al) === targetBare;
+    })
+  ) {
+    return true;
+  }
+  const builtIn = PROCESS_ALIAS_GROUPS[primary] ?? PROCESS_ALIAS_GROUPS[`${stripExe(primary)}.exe`];
+  if (builtIn && (builtIn.includes(target) || builtIn.includes(targetBare))) return true;
   return false;
 }
 
@@ -65,21 +79,26 @@ export function findActiveScheduleShield(
   if (!schedules || schedules.length === 0) return null;
   const d = new Date(now);
   const weekday = d.getDay();
+  const prevWeekday = (weekday + 6) % 7;
   const curMins = d.getHours() * 60 + d.getMinutes();
 
   for (const s of schedules) {
     if (!s.enabled || s.deleted) continue;
-    if (!s.weekdays.includes(weekday)) continue;
     const [sh, sm] = s.startHHMM.split(':').map(Number);
     const [eh, em] = s.endHHMM.split(':').map(Number);
     if (!Number.isFinite(sh) || !Number.isFinite(sm) || !Number.isFinite(eh) || !Number.isFinite(em)) continue;
     const startMins = sh * 60 + sm;
     const endMins = eh * 60 + em;
     if (startMins <= endMins) {
-      if (curMins >= startMins && curMins < endMins) return s;
+      if (s.weekdays.includes(weekday) && curMins >= startMins && curMins < endMins) return s;
     } else {
-      // Crosses midnight e.g. 23:30 -> 07:30
-      if (curMins >= startMins || curMins < endMins) return s;
+      // Crosses midnight e.g. 23:30 -> 07:30: pre-midnight uses today's weekday, post-midnight uses yesterday's
+      if (
+        (curMins >= startMins && s.weekdays.includes(weekday)) ||
+        (curMins < endMins && s.weekdays.includes(prevWeekday))
+      ) {
+        return s;
+      }
     }
   }
   return null;
@@ -345,11 +364,27 @@ export function mergeAppStates(
   const preserveDesktop = options?.preserveLocalDesktopSettings ?? true;
   validateRemoteCollections(remote);
 
-  const starsRes = mergeByIdGrowOnly(local.stars, remote.stars ?? [], (s) => s.createdAt);
+  const effectiveResetAt = Math.max(local.starsResetAt ?? 0, remote.starsResetAt ?? 0);
+  const resetChanged = effectiveResetAt !== (local.starsResetAt ?? 0);
+
+  const localStars = effectiveResetAt > 0
+    ? local.stars.filter((s) => s.createdAt > effectiveResetAt)
+    : local.stars;
+  const remoteStars = effectiveResetAt > 0
+    ? (remote.stars ?? []).filter((s) => s.createdAt > effectiveResetAt)
+    : remote.stars ?? [];
+  const localInterceptions = effectiveResetAt > 0
+    ? local.interceptions.filter((e) => e.timestamp > effectiveResetAt)
+    : local.interceptions;
+  const remoteInterceptions = effectiveResetAt > 0
+    ? (remote.interceptions ?? []).filter((e) => e.timestamp > effectiveResetAt)
+    : remote.interceptions ?? [];
+
+  const starsRes = mergeByIdGrowOnly(localStars, remoteStars, (s) => s.createdAt);
   const sessionsRes = mergeByIdGrowOnly(local.sessions, remote.sessions ?? [], (s) => s.startedAt);
   const interceptionsRes = mergeByIdGrowOnly(
-    local.interceptions,
-    remote.interceptions ?? [],
+    localInterceptions,
+    remoteInterceptions,
     (e) => e.timestamp
   );
   const rulesRes = mergeByIdLWW(local.rules, sanitizeAppEntries(local.rules, remote.rules ?? []));
@@ -426,6 +461,9 @@ export function mergeAppStates(
   }
 
   const changed =
+    resetChanged ||
+    starsRes.items.length !== local.stars.length ||
+    interceptionsRes.items.length !== local.interceptions.length ||
     starsRes.addedCount > 0 ||
     sessionsRes.addedCount > 0 ||
     interceptionsRes.addedCount > 0 ||
@@ -448,6 +486,7 @@ export function mergeAppStates(
     positiveApps: positiveRes.items,
     schedules: schedulesRes.items,
     tags: tagsRes.items,
+    ...(effectiveResetAt > 0 ? { starsResetAt: effectiveResetAt } : {}),
     restDays,
     settings,
     supervision,

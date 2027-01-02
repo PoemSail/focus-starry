@@ -284,5 +284,50 @@ describe('guard policy & analytics engine', () => {
       now
     );
     expect(active?.name).toBe('深夜睡眠守护');
+
+    // Cross-midnight weekday-restricted schedule (Mon 23:30 -> Tue 07:30) must stay active at Tue 01:00
+    const tueEarly = new Date('2027-01-05T01:00:00').getTime(); // Tuesday (2), yesterday was Monday (1)
+    const monNightOnly = findActiveScheduleShield(
+      [
+        {
+          id: 's-mon-night',
+          name: '周一深夜守护',
+          startHHMM: '23:30',
+          endHHMM: '07:30',
+          weekdays: [1],
+          enabled: true,
+          updatedAt: 1,
+        },
+      ],
+      tueEarly
+    );
+    expect(monNightOnly?.name).toBe('周一深夜守护');
+  });
+
+  it('prevents stale remote peers from resurrecting stars deleted before starsResetAt tombstone', () => {
+    const local = createInitialState('linux-1', 5000);
+    local.starsResetAt = 4000;
+
+    const remote = createInitialState('win-1', 4500);
+    remote.stars.push(
+      createStarForReward([], {
+        id: 'old-star',
+        createdAt: 2000,
+        source: 'interception_resisted',
+        device: 'windows',
+        label: '旧星',
+      }),
+      createStarForReward([], {
+        id: 'new-star',
+        createdAt: 4200,
+        source: 'focus_completed',
+        device: 'windows',
+        label: '新星',
+      })
+    );
+
+    const { merged } = mergeAppStates(local, remote);
+    expect(merged.starsResetAt).toBe(4000);
+    expect(merged.stars.map((s) => s.id)).toEqual(['new-star']);
   });
 });

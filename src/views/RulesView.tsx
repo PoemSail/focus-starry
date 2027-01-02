@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CalendarOff,
   Check,
@@ -1079,6 +1080,7 @@ export const RulesView: React.FC<RulesViewProps> = ({
   );
 
   const guardActive = runtime ? runtime.guardActive : true;
+  const isLinux = runtime?.platform === 'linux';
   const activeTempUnlocks = runtime?.activeTempUnlocks ?? [];
 
   // 3-Tab Segmented Switcher
@@ -1350,7 +1352,11 @@ export const RulesView: React.FC<RulesViewProps> = ({
     e.preventDefault();
     const proc = normalizeProcessName(manualProcessName);
     if (!proc || proc === '.exe') {
-      setManualError('请输入有效的进程名称（如 weixin.exe 或 qq.exe）');
+      setManualError(
+        isLinux
+          ? '请输入有效的进程名称（如 weixin、qq 或 firefox）'
+          : '请输入有效的进程名称（如 weixin.exe 或 qq.exe）'
+      );
       return;
     }
     setManualError('');
@@ -1425,18 +1431,35 @@ export const RulesView: React.FC<RulesViewProps> = ({
       return;
     }
     if (!target) {
-      setPosError('请输入网址（https://...）或软件路径 / .exe 名称');
+      setPosError(
+        isLinux
+          ? '请输入网址（https://...）或软件路径 / 命令名（如 code）'
+          : '请输入网址（https://...）或软件路径 / .exe 名称'
+      );
       return;
     }
     setPosError('');
-    const isUrl = /^https?:\/\//i.test(target) || (!target.toLowerCase().endsWith('.exe') && target.includes('.') && !target.includes('\\'));
+    const isUrl =
+      /^https?:\/\//i.test(target) ||
+      (!target.startsWith('/') &&
+        !target.toLowerCase().endsWith('.exe') &&
+        target.includes('.') &&
+        !target.includes('\\'));
     const normalizedUrl = isUrl
       ? /^https?:\/\//i.test(target)
         ? target
         : `https://${target}`
       : undefined;
-    if (isUrl ? !sanitizeLaunchUrl(normalizedUrl) : !validateExecutableLaunchTarget(target)) {
-      setPosError('请输入 HTTP(S) 网址、本机 .exe 绝对路径或程序文件名');
+    if (
+      isUrl
+        ? !sanitizeLaunchUrl(normalizedUrl)
+        : !validateExecutableLaunchTarget(target, isLinux ? 'linux' : 'win32')
+    ) {
+      setPosError(
+        isLinux
+          ? '请输入 HTTP(S) 网址、本机可执行文件绝对路径（如 /usr/bin/code）或程序命令名'
+          : '请输入 HTTP(S) 网址、本机 .exe 绝对路径或程序文件名'
+      );
       return;
     }
     await client.upsertPositiveApp({
@@ -1728,6 +1751,14 @@ export const RulesView: React.FC<RulesViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Linux Wayland / Missing X11 Tools Honest Hint */}
+      {!mobileMode && isLinux && !guardActive && (
+        <div className="liquid-glass rounded-[22px] px-4 py-3 text-xs text-sky-100/90 leading-relaxed">
+          <span className="font-semibold text-white">Linux 窗口守护提示：</span>
+          自动前台窗口拦截依赖 X11 协议的 <code className="px-1 py-0.5 rounded bg-white/10 font-mono">xprop</code>（可选配 <code className="px-1 py-0.5 rounded bg-white/10 font-mono">xdotool</code> / <code className="px-1 py-0.5 rounded bg-white/10 font-mono">wmctrl</code>）。若当前使用 Wayland 桌面，番茄计时、3D 星空陪伴、手动点亮星星与 WebDAV/JSON 备份仍可完整使用；需要自动拦截时可切换至 X11/Xorg 会话并点击右上角继续守护。
+        </div>
+      )}
 
       {/* Active Temporary Unlocks Strip */}
       {activeTempUnlocks.length > 0 && (
@@ -2285,7 +2316,7 @@ export const RulesView: React.FC<RulesViewProps> = ({
                   type="text"
                   value={posTarget}
                   onChange={(e) => setPosTarget(e.target.value)}
-                  placeholder="网址 https://... 或软件路径 / code.exe"
+                  placeholder={isLinux ? '网址 https://... 或可执行文件路径 / code' : '网址 https://... 或软件路径 / code.exe'}
                   className="sm:col-span-6 px-4 py-2 rounded-full bg-white/[0.12] border border-white/25 text-xs font-mono text-white placeholder:text-white/50 focus:outline-none focus:border-white/65"
                 />
                 <button
@@ -2307,10 +2338,13 @@ export const RulesView: React.FC<RulesViewProps> = ({
       )}
 
       {/* =================================================================== */}
-      {/* INSTALLED & RUNNING WINDOWS APP PICKER MODAL                        */}
+      {/* INSTALLED & RUNNING DESKTOP APP PICKER MODAL (PORTALED TO BODY)     */}
       {/* =================================================================== */}
-      {pickerOpen && !mobileMode && (
+      {pickerOpen && !mobileMode && createPortal(
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={pickerMode === 'guard' ? '选择电脑软件加入想少用守护' : '选择电脑软件加入想多用'}
           className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-[#0b1942]/70 backdrop-blur-md"
           onClick={() => setPickerOpen(false)}
         >
@@ -2325,7 +2359,9 @@ export const RulesView: React.FC<RulesViewProps> = ({
                   {pickerMode === 'guard' ? '选择电脑软件 · 加入想少用守护' : '选择电脑软件 · 加入想多用'}
                 </h2>
                 <p className="text-xs text-white/75 mt-0.5">
-                  自动扫描当前运行窗口与 Windows 已安装软件（微信、QQ 优先置顶），也可直接浏览任意 .exe 文件
+                  {isLinux
+                    ? '自动扫描当前运行窗口与已安装桌面软件（.desktop），也可直接浏览任意可执行文件'
+                    : '自动扫描当前运行窗口与已安装电脑软件（微信、QQ 优先置顶），也可直接浏览任意 .exe 文件'}
                 </p>
               </div>
               <button
@@ -2355,7 +2391,11 @@ export const RulesView: React.FC<RulesViewProps> = ({
                     type="text"
                     value={scanQuery}
                     onChange={(e) => setScanQuery(e.target.value)}
-                    placeholder="搜索软件名（如 微信、QQ、Steam、VS Code）或 .exe 进程名"
+                    placeholder={
+                      isLinux
+                        ? '搜索软件名（如 微信、QQ、Steam、VS Code）或进程名'
+                        : '搜索软件名（如 微信、QQ、Steam、VS Code）或 .exe 进程名'
+                    }
                     className="w-full pl-10 pr-4 py-2.5 rounded-full bg-white/[0.12] border border-white/25 text-xs text-white placeholder:text-white/50 focus:outline-none focus:border-white/70"
                   />
                 </div>
@@ -2379,17 +2419,25 @@ export const RulesView: React.FC<RulesViewProps> = ({
                       className="starry-cta px-4 py-2 rounded-full text-xs font-semibold text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
                     >
                       <FolderOpen className="w-3.5 h-3.5" />
-                      <span>{pickingExe ? '打开中...' : '浏览电脑选择任意 .exe 文件'}</span>
+                      <span>
+                        {pickingExe
+                          ? '打开中...'
+                          : isLinux
+                            ? '浏览选择可执行文件'
+                            : '浏览电脑选择任意 .exe 文件'}
+                      </span>
                     </button>
                   )}
                 </div>
               </div>
 
-              {/* Section A: Scanned Running + Installed Windows Apps */}
+              {/* Section A: Scanned Running + Installed Desktop Apps */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="text-xs font-semibold uppercase tracking-wider text-sky-100">
-                    已发现的电脑软件（运行中 + 开始菜单/桌面安装）
+                    {isLinux
+                      ? '已发现的电脑软件（运行中 + 系统应用菜单）'
+                      : '已发现的电脑软件（运行中 + 开始菜单/桌面安装）'}
                   </div>
                   <span className="text-[11px] font-mono text-white/65">
                     {filteredScannedApps.length} 个应用
@@ -2399,13 +2447,13 @@ export const RulesView: React.FC<RulesViewProps> = ({
                 {scanning ? (
                   <div className="py-10 text-center text-xs text-white/80 flex flex-col items-center gap-2.5">
                     <RefreshCw className="w-5 h-5 text-white animate-spin" />
-                    <span>正在扫描运行窗口与已安装 Windows 软件并提取真实图标...</span>
+                    <span>正在扫描运行窗口与已安装电脑软件并提取图标...</span>
                   </div>
                 ) : filteredScannedApps.length === 0 ? (
                   <div className="py-8 text-center rounded-2xl bg-white/[0.08] border border-white/20 text-xs text-white/75 space-y-2">
                     <div>
                       {scannedApps.length === 0
-                        ? '暂未扫描到已安装应用列表，可直接使用下方一键添加或浏览选择任意 .exe 文件。'
+                        ? '暂未扫描到已安装应用列表，可直接使用下方一键添加或手动输入进程名。'
                         : '没有匹配当前关键词的电脑软件。'}
                     </div>
                   </div>
@@ -2534,13 +2582,13 @@ export const RulesView: React.FC<RulesViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Section C: Manual .exe Form */}
+                  {/* Section C: Manual Process Name Form */}
                   <form
                     onSubmit={(e) => void handleManualAddRule(e)}
                     className="space-y-3 pt-3 border-t border-white/15"
                   >
                     <div className="text-xs font-semibold uppercase tracking-wider text-sky-100">
-                      手动输入进程名（.exe）
+                      {isLinux ? '手动输入进程名' : '手动输入进程名（.exe）'}
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
                       <input
@@ -2554,7 +2602,7 @@ export const RulesView: React.FC<RulesViewProps> = ({
                         type="text"
                         value={manualProcessName}
                         onChange={(e) => setManualProcessName(e.target.value)}
-                        placeholder="进程名（如 bilibili.exe）"
+                        placeholder={isLinux ? '进程名（如 bilibili 或 firefox）' : '进程名（如 bilibili.exe）'}
                         className="sm:col-span-5 px-4 py-2 rounded-full bg-white/[0.12] border border-white/25 text-xs font-mono text-white placeholder:text-white/50 focus:outline-none focus:border-white/65"
                       />
                       <button
@@ -2575,7 +2623,8 @@ export const RulesView: React.FC<RulesViewProps> = ({
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

@@ -90,8 +90,30 @@ const MainShell: React.FC = () => {
   const [gemModalStar, setGemModalStar] = useState<StarRecord | null>(null);
   const [toastStar, setToastStar] = useState<StarRecord | null>(null);
   const [audioPlaying, setAudioPlaying] = useState<boolean>(() => cosmicAudio.isPlaying());
+  const [dockNow, setDockNow] = useState<number>(() => Date.now());
 
   const prevStarCountRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (skyTheme === 'midnight') {
+      root.classList.add('theme-midnight');
+    } else {
+      root.classList.remove('theme-midnight');
+    }
+  }, [skyTheme]);
+
+  useEffect(() => {
+    const unsubAudio = cosmicAudio.subscribe(setAudioPlaying);
+    return () => unsubAudio();
+  }, []);
+
+  useEffect(() => {
+    if (!state.activeFocus?.running) return;
+    setDockNow(Date.now());
+    const id = window.setInterval(() => setDockNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [state.activeFocus?.running, state.activeFocus?.paused]);
 
   const toggleTheme = () => {
     setSkyTheme((prev) => {
@@ -106,10 +128,8 @@ const MainShell: React.FC = () => {
   const toggleAmbientSound = () => {
     if (cosmicAudio.isPlaying()) {
       cosmicAudio.stop();
-      setAudioPlaying(false);
     } else {
       cosmicAudio.start(state.settings.soundscapeId || 'deep_space', state.settings.soundVolume ?? 0.45);
-      setAudioPlaying(true);
     }
   };
 
@@ -199,6 +219,68 @@ const MainShell: React.FC = () => {
     setShowcaseIdx(next);
   };
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || gemModalStar) return;
+      const target = e.target as HTMLElement | null;
+      const inEditable =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target?.isContentEditable;
+      if (inEditable) return;
+
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        if (e.key === '1') {
+          e.preventDefault();
+          setActiveTab('rules');
+          return;
+        }
+        if (e.key === '2') {
+          e.preventDefault();
+          setActiveTab('sky');
+          return;
+        }
+        if (e.key === '3') {
+          e.preventDefault();
+          setActiveTab('focus');
+          return;
+        }
+      }
+
+      if (e.key === 'Escape' && selectedStar) {
+        setSelectedStar(null);
+        return;
+      }
+
+      if (activeTab === 'sky' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          stepConstellation(-1);
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          stepConstellation(1);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTab, currentIdx, gemModalStar, selectedStar]);
+
+  const dockFocusClock = useMemo(() => {
+    const af = state.activeFocus;
+    if (!af?.running) return null;
+    const pausedExtra = af.paused && af.pausedAt ? Math.max(0, dockNow - af.pausedAt) : 0;
+    const elapsedMs = Math.max(0, dockNow - af.startedAt - af.accumulatedPausedMs - pausedExtra);
+    const ms =
+      af.mode === 'countdown'
+        ? Math.max(0, Math.max(1, af.plannedMinutes) * 60_000 - elapsedMs)
+        : elapsedMs;
+    const secs = Math.floor(ms / 1000);
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }, [state.activeFocus, dockNow]);
+
   // Main navigation: 规则 | 星空 | 专注
   const primaryDockItems: { id: 'rules' | 'sky' | 'focus'; label: string; icon: React.ReactNode }[] = [
     { id: 'rules', label: '规则', icon: <Home className="w-4 h-4" /> },
@@ -229,6 +311,8 @@ const MainShell: React.FC = () => {
           show3DConstellations={activeTab === 'sky' && skyViewMode === 'roam'}
           onSelectStar={handleStarSelected}
           compact={false}
+          paused={Boolean(gemModalStar)}
+          lowPower={!isLiveSkyBackdrop}
         />
       </div>
 
@@ -338,14 +422,16 @@ const MainShell: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void client.windowMinimize()}
+                title={state.settings.minimizeToTray ? '最小化到系统托盘' : '最小化窗口'}
                 className="p-1.5 rounded-full text-white/75 hover:text-white hover:bg-white/15 transition cursor-pointer"
-                aria-label="最小化"
+                aria-label={state.settings.minimizeToTray ? '最小化到系统托盘' : '最小化'}
               >
                 <Minus className="w-3.5 h-3.5" />
               </button>
               <button
                 type="button"
                 onClick={() => void client.windowMaximize()}
+                title="最大化 / 还原"
                 className="p-1.5 rounded-full text-white/75 hover:text-white hover:bg-white/15 transition cursor-pointer"
                 aria-label="最大化"
               >
@@ -354,8 +440,9 @@ const MainShell: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void client.windowClose()}
+                title={state.settings.minimizeToTray ? '收起到系统托盘' : '关闭程序'}
                 className="p-1.5 rounded-full text-white/75 hover:text-white hover:bg-rose-500/45 transition cursor-pointer"
-                aria-label="关闭"
+                aria-label={state.settings.minimizeToTray ? '收起到系统托盘' : '关闭'}
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -567,7 +654,13 @@ const MainShell: React.FC = () => {
                 {item.icon}
                 <span>{item.label}</span>
                 {item.id === 'focus' && state.activeFocus?.running && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  activeTab !== 'focus' && dockFocusClock ? (
+                    <span className="ml-0.5 font-mono text-[10px] tabular-nums opacity-90">
+                      {dockFocusClock}
+                    </span>
+                  ) : (
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  )
                 )}
               </button>
             );

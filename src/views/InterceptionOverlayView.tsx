@@ -33,7 +33,7 @@ import { CONSTELLATION_ART } from '@shared/constellationArt';
 import { getClient } from '@/lib/clientBridge';
 import { cosmicAudio } from '@/lib/soundscape';
 
-const DURATION_PRESETS = [5, 10, 15, 30] as const;
+const DURATION_PRESETS = [1, 3, 5, 10] as const;
 const PURPOSE_CHIPS = ['处理正事', '回复消息', '查资料', '短暂放松'] as const;
 
 const DIRECT_SEARCH_ENGINES = [
@@ -712,7 +712,7 @@ export const InterceptionOverlayView: React.FC = () => {
   const promptStartRef = useRef<number>(0);
 
   // Stage 2 Timed Unlock & Direct Search selections
-  const [selectedMinutes, setSelectedMinutes] = useState<number>(5);
+  const [selectedMinutes, setSelectedMinutes] = useState<number>(3);
   const [isCustomDuration, setIsCustomDuration] = useState(false);
   const [customMinutes, setCustomMinutes] = useState<string>('20');
   const [selectedPurpose, setSelectedPurpose] = useState<string>('');
@@ -724,10 +724,13 @@ export const InterceptionOverlayView: React.FC = () => {
   const submittingRef = useRef(false);
   const resistSubmittedRef = useRef(false);
   const pendingResistReasonRef = useRef<string | undefined>(undefined);
+  const pendingSideEffectRef = useRef<(() => Promise<void>) | undefined>(undefined);
   const lastPromptIdRef = useRef<number | null>(null);
   const ceremonyTimerRef = useRef<number | null>(null);
   const appStateRef = useRef<AppState | null>(null);
+  const stageRef = useRef<OverlayStage>('shield');
   appStateRef.current = appState;
+  stageRef.current = stage;
 
   const clearCeremonyTimer = useCallback(() => {
     if (ceremonyTimerRef.current !== null) {
@@ -751,6 +754,7 @@ export const InterceptionOverlayView: React.FC = () => {
       submittingRef.current = false;
       resistSubmittedRef.current = false;
       pendingResistReasonRef.current = undefined;
+      pendingSideEffectRef.current = undefined;
 
       setPayload(nextPayload);
       setIconError(false);
@@ -758,7 +762,7 @@ export const InterceptionOverlayView: React.FC = () => {
       setSubmitting(false);
       setCeremony(null);
       setSubmitError(null);
-      setSelectedMinutes(5);
+      setSelectedMinutes(3);
       setIsCustomDuration(false);
       setCustomMinutes('20');
       setSelectedPurpose('');
@@ -925,6 +929,11 @@ export const InterceptionOverlayView: React.FC = () => {
           client.submitInterceptionDecision({ action: 'resist', reason }),
           timeoutPromise,
         ]);
+        const postHideSideEffect = pendingSideEffectRef.current;
+        pendingSideEffectRef.current = undefined;
+        if (postHideSideEffect) {
+          void postHideSideEffect().catch(() => {});
+        }
         if (res.star) {
           setCeremony(
             buildCeremonyFromStar(
@@ -957,6 +966,7 @@ export const InterceptionOverlayView: React.FC = () => {
       submittingRef.current = true;
       resistSubmittedRef.current = false;
       pendingResistReasonRef.current = options?.reason;
+      pendingSideEffectRef.current = options?.sideEffect;
       setSubmitting(true);
       setSubmitError(null);
 
@@ -965,10 +975,6 @@ export const InterceptionOverlayView: React.FC = () => {
       setCeremony(preview);
       setStage('ceremony');
       cosmicAudio.playStarBirthChime(preview.isGem);
-
-      if (options?.sideEffect) {
-        void options.sideEffect().catch(() => {});
-      }
 
       clearCeremonyTimer();
       ceremonyTimerRef.current = window.setTimeout(() => {
@@ -1038,11 +1044,26 @@ export const InterceptionOverlayView: React.FC = () => {
     }
   }, [breathingUnlocked, clearCeremonyTimer, client, effectiveMinutes, effectiveReason, payload]);
 
-  // Keyboard shortcuts (ignore Enter inside text/number inputs and brief 320ms popup grace window)
+  // Sync stage with main process so Stage-1 global shortcuts (Esc/Enter) never hijack Stage-2 typing
+  useEffect(() => {
+    if (!payload) return;
+    void client.setInterceptionStage(stage === 'unlock' ? 'unlock' : 'pause');
+  }, [client, payload, stage]);
+
+  // Main-process globalShortcut fallback for instant zero-click Esc/Enter response on Stage 1
+  useEffect(() => {
+    const unsubHotkey = client.subscribeInterceptionHotkey((action) => {
+      if (action === 'resist' && stageRef.current === 'shield' && !submittingRef.current) {
+        handleLightStar();
+      }
+    });
+    return () => unsubHotkey();
+  }, [client, handleLightStar]);
+
+  // Keyboard shortcuts (instant Esc/Enter on Stage 1 without needing a mouse click first)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || !payload) return;
-      if (performance.now() - promptStartRef.current < 320) return;
       const target = e.target as HTMLElement | null;
       const inInput =
         target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
@@ -1122,7 +1143,7 @@ export const InterceptionOverlayView: React.FC = () => {
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex flex-col items-center justify-center overflow-y-auto overflow-x-hidden select-none transition-colors duration-500 ${palette.textPrimary}`}
+      className={`fixed inset-0 z-50 flex flex-col items-center overflow-y-auto overflow-x-hidden select-none transition-colors duration-500 ${palette.textPrimary}`}
       style={palette.backdropStyle}
     >
       <style>{`
@@ -1196,7 +1217,7 @@ export const InterceptionOverlayView: React.FC = () => {
            STAGE 3 — HONEST STAR-BIRTH CEREMONY WITH TRANSACTIONAL SAFETY
            ================================================================ */
         <div
-          className="relative z-10 flex flex-col items-center justify-center px-6 py-8 text-center max-w-xl w-full"
+          className="relative z-10 my-auto flex flex-col items-center justify-center px-6 py-8 text-center max-w-xl w-full"
           style={{ animation: 'spFadeUp 0.4s cubic-bezier(0.22, 1, 0.36, 1) forwards' }}
         >
           {ceremonyConstellation && (
@@ -1376,7 +1397,7 @@ export const InterceptionOverlayView: React.FC = () => {
            STAGE 1 — SERENE INSTANT PAUSE SHIELD (6 ANTI-HABITUATION STYLES)
            ================================================================ */
         <div
-          className="relative z-10 flex flex-col items-center justify-center w-full max-w-xl px-6 py-7 text-center"
+          className="relative z-10 my-auto flex flex-col items-center justify-center w-full max-w-xl px-6 py-7 text-center"
           style={{ animation: 'spFadeUp 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards' }}
         >
           {/* Top Translucent Trigger Context Pill */}
@@ -1495,7 +1516,7 @@ export const InterceptionOverlayView: React.FC = () => {
            STAGE 2 — DIRECT SEARCH + TIMED UNLOCK CAPSULE + POSITIVE APPS
            ================================================================ */
         <div
-          className="relative z-10 flex flex-col items-center justify-center w-full max-w-md px-5 py-5"
+          className="relative z-10 my-auto flex flex-col items-center justify-center w-full max-w-md px-5 py-5"
           style={{ animation: 'spFadeUp 0.36s cubic-bezier(0.22, 1, 0.36, 1) forwards' }}
         >
           {/* Compact Top Return Row */}

@@ -93,9 +93,15 @@ export interface UnifiedClient {
   getPendingInterception: () => Promise<InterceptionPromptPayload | null>;
   subscribeInterceptionPrompt: (cb: (payload: InterceptionPromptPayload) => void) => () => void;
   subscribeInterceptionClear: (cb: () => void) => () => void;
+  subscribeInterceptionHotkey: (cb: (action: 'resist') => void) => () => void;
   notifyInterceptionReady: (promptId: number) => Promise<void>;
+  setInterceptionStage: (stage: 'pause' | 'unlock') => Promise<void>;
   submitInterceptionDecision: (decision: InterceptionDecision) => Promise<{ state: AppState; star?: StarRecord }>;
   endTempUnlockEarly: (processName: string) => Promise<{ state: AppState; star?: StarRecord }>;
+
+  startCapsuleDrag: () => void;
+  moveCapsuleDrag: () => void;
+  endCapsuleDrag: () => void;
 
   saveWebDavConfig: (patch: Partial<WebDavConfig>) => Promise<RuntimeStatus['webDav'] | null>;
   testWebDav: (override?: Partial<WebDavConfig>) => Promise<{ ok: boolean; message: string }>;
@@ -187,9 +193,25 @@ class WebClient implements UnifiedClient {
       durationMinutes: params.durationMinutes,
       forceGem: params.forceGem,
     });
+    const addInterception = params.source === 'manual_restraint' || !params.source;
+    const interceptions = addInterception
+      ? [
+          ...this.state.interceptions,
+          {
+            id: makeUuid(),
+            timestamp: star.createdAt,
+            processName: (params.appName || 'manual-restraint').toLowerCase(),
+            displayName: params.appName || '主动放下',
+            outcome: 'resisted' as const,
+            device: 'mobile' as const,
+            starId: star.id,
+          },
+        ]
+      : this.state.interceptions;
     const next: AppState = {
       ...this.state,
       stars: [...this.state.stars, star],
+      interceptions,
       lastModifiedAt: Date.now(),
     };
     this.persistState(next);
@@ -563,9 +585,14 @@ class WebClient implements UnifiedClient {
   getPendingInterception = async () => null;
   subscribeInterceptionPrompt = () => () => {};
   subscribeInterceptionClear = () => () => {};
+  subscribeInterceptionHotkey = () => () => {};
   notifyInterceptionReady = async () => {};
+  setInterceptionStage = async () => {};
   submitInterceptionDecision = async () => ({ state: this.state });
   endTempUnlockEarly = async () => ({ state: this.state });
+  startCapsuleDrag = () => {};
+  moveCapsuleDrag = () => {};
+  endCapsuleDrag = () => {};
 
   saveWebDavConfig = async () => null;
   testWebDav = async () => ({ ok: false, message: '请在原生桌面窗口内配置 WebDAV' });
@@ -602,7 +629,14 @@ class WebClient implements UnifiedClient {
   };
 
   resetStarsZero = async () => {
-    const next: AppState = { ...this.state, stars: [], interceptions: [], lastModifiedAt: Date.now() };
+    const now = Date.now();
+    const next: AppState = {
+      ...this.state,
+      stars: [],
+      interceptions: [],
+      starsResetAt: now,
+      lastModifiedAt: now,
+    };
     this.persistState(next);
     return next;
   };

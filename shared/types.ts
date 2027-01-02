@@ -1,4 +1,4 @@
-export type DevicePlatform = 'windows' | 'mobile';
+export type DevicePlatform = 'windows' | 'linux' | 'mobile';
 
 export type StarSource =
   | 'interception_resisted'
@@ -258,6 +258,7 @@ export interface AppState {
   settings: UserSettings;
   supervision: SupervisionSettings;
   activeFocus: ActiveFocusState | null;
+  starsResetAt?: number;
   lastModifiedAt: number;
 }
 
@@ -315,6 +316,7 @@ export interface BreakReminderDecision {
 
 export interface RuntimeStatus {
   guardActive: boolean;
+  platform?: 'win32' | 'linux' | 'darwin';
   activeTempUnlocks: TempUnlockGrant[];
   liveMonitor: LiveMonitorState;
   lanInfo: null;

@@ -63,6 +63,22 @@ class CosmicAudioEngine {
   private currentId: string | null = null;
   private playing = false;
   private volume = 0.45;
+  private listeners = new Set<(playing: boolean) => void>();
+
+  private notifyListeners(): void {
+    for (const cb of this.listeners) {
+      try {
+        cb(this.playing);
+      } catch {}
+    }
+  }
+
+  subscribe(listener: (playing: boolean) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
 
   private ensureContext(): AudioContext {
     if (!this.ctx) {
@@ -130,6 +146,7 @@ class CosmicAudioEngine {
     this.clearActiveNodes();
     this.currentId = soundscapeId;
     this.playing = true;
+    this.notifyListeners();
 
     const bus = ctx.createGain();
     bus.gain.value = 1;
@@ -267,6 +284,7 @@ class CosmicAudioEngine {
 
   stop(): void {
     this.playing = false;
+    this.notifyListeners();
     if (!this.ctx || !this.masterGain) {
       this.clearActiveNodes();
       return;

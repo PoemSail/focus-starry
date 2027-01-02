@@ -1,7 +1,12 @@
 {
   "name": "focus-starry",
-  "version": "1.0.2",
-  "description": "拾星专注 (FocusStarry) — 纯本地 Windows 防沉迷温柔暂停、45/5 番茄护眼专注监督与 3D 星空陪伴开源桌面端",
+  "version": "1.1.0",
+  "description": "拾星专注 (FocusStarry) — 纯本地 Windows / Linux 防沉迷温柔暂停、45/5 番茄护眼专注监督与 3D 星空陪伴开源桌面端",
+  "homepage": "https://github.com/PoemSail/focus-starry",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/PoemSail/focus-starry.git"
+  },
   "author": "FocusStarry Contributors",
   "license": "MIT",
   "main": "dist-electron/main.cjs",
@@ -19,7 +24,8 @@
     "typecheck": "tsc --noEmit",
     "audit:release": "node scripts/audit-release.mjs",
     "pack:dir": "npm run build && electron-builder --win --dir",
-    "dist:win": "npm run build && electron-builder --win nsis zip --publish never"
+    "dist:win": "npm run build && electron-builder --win nsis zip --publish never",
+    "dist:linux": "npm run build && electron-builder --linux deb AppImage tar.gz --publish never"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",
@@ -56,13 +62,13 @@
       "assets/**/*",
       "package.json"
     ],
-    "extraResources": [
-      {
-        "from": "electron/scripts/win-guard.ps1",
-        "to": "scripts/win-guard.ps1"
-      }
-    ],
     "win": {
+      "extraResources": [
+        {
+          "from": "electron/scripts/win-guard.ps1",
+          "to": "scripts/win-guard.ps1"
+        }
+      ],
       "target": [
         {
           "target": "nsis",
@@ -86,6 +92,52 @@
       "createStartMenuShortcut": true,
       "shortcutName": "拾星专注",
       "artifactName": "FocusStarry-Setup-${version}-win-${arch}.${ext}"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "tar.gz",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icons",
+      "category": "Utility",
+      "maintainer": "FocusStarry Contributors <noreply@users.noreply.github.com>",
+      "synopsis": "Local-first desktop focus guardian, Pomodoro supervisor & 3D starfield companion",
+      "artifactName": "FocusStarry-${version}-linux-${arch}.${ext}",
+      "desktop": {
+        "entry": {
+          "Name": "FocusStarry",
+          "Name[zh_CN]": "拾星专注",
+          "GenericName": "Focus Guardian",
+          "Comment": "Local-first desktop focus timer & gentle distraction pause",
+          "Categories": "Utility;Office;",
+          "StartupWMClass": "FocusStarry"
+        }
+      }
+    },
+    "deb": {
+      "packageName": "focus-starry",
+      "recommends": [
+        "libappindicator3-1",
+        "x11-utils",
+        "xdotool",
+        "wmctrl"
+      ]
     }
   }
 }

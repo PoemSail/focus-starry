@@ -6,7 +6,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
 
 const IGNORED_DIRS = new Set(['node_modules', 'dist-electron', 'dist-renderer', 'release', '.git']);
-const BINARY_EXTS = new Set(['.ico', '.png', '.jpg', '.jpeg', '.webp', '.woff', '.woff2', '.ttf', '.exe', '.zip', '.asar']);
+const BINARY_EXTS = new Set(['.ico', '.png', '.jpg', '.jpeg', '.webp', '.woff', '.woff2', '.ttf', '.exe', '.zip', '.asar', '.deb', '.AppImage', '.gz']);
 
 const FORBIDDEN_FILES = [
   'electron/lanServer.ts',
@@ -112,8 +112,28 @@ if (fs.existsSync(mainTsPath)) {
   if (!/safeStorage/.test(mainSrc)) {
     failures.push('[CREDENTIAL_ENCRYPTION] electron/main.ts does not wire Electron safeStorage');
   }
+  if (!/basic_text/.test(mainSrc)) {
+    failures.push('[LINUX_KEYRING_GUARD] electron/main.ts must reject Linux safeStorage basic_text backend');
+  }
 } else {
   failures.push('[MISSING] electron/main.ts not found');
+}
+
+// 3b. Linux guard helper shell-injection prevention check
+const linuxGuardPath = path.join(root, 'electron/linuxGuardHelper.ts');
+if (fs.existsSync(linuxGuardPath)) {
+  const linuxSrc = fs.readFileSync(linuxGuardPath, 'utf8');
+  const hasChildExec =
+    /shell\s*:\s*true/.test(linuxSrc) ||
+    /import[^;\n]*\bexec\b[^;\n]*from\s+['"]node:child_process['"]/.test(linuxSrc) ||
+    /(?<![.\w])exec\s*\(/.test(linuxSrc) ||
+    /\bexecSync\s*\(/.test(linuxSrc) ||
+    /\bsh\s+-c\b/.test(linuxSrc);
+  if (hasChildExec) {
+    failures.push('[LINUX_SHELL_INJECTION] electron/linuxGuardHelper.ts must use execFile without shell invocation');
+  }
+} else {
+  failures.push('[MISSING] electron/linuxGuardHelper.ts not found');
 }
 
 // 4. Plaintext password protection check in electron/store.ts

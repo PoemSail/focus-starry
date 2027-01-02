@@ -83,6 +83,26 @@ describe('WebDAV credential persistence', () => {
     expect(store.getWebDavConfig().password).toBe(password);
     expect(readConfig().passwordEncrypted).toBe(available ? ciphertext : undefined);
   });
+
+  it('quarantines corrupt state files and recovers automatically from rolling .bak backup', () => {
+    const store = new StateStore(dir, cipher);
+    store.mutateState((s) => ({
+      ...s,
+      settings: { ...s.settings, defaultPrompt: '第一版守望' },
+    }));
+    store.mutateState((s) => ({
+      ...s,
+      settings: { ...s.settings, defaultPrompt: '第二版守望' },
+    }));
+    const stateFile = path.join(dir, 'focus-starry-state.json');
+    expect(fs.existsSync(`${stateFile}.bak`)).toBe(true);
+    fs.writeFileSync(stateFile, '{corrupt json', 'utf8');
+
+    const recovered = new StateStore(dir, cipher);
+    expect(recovered.getState().settings.defaultPrompt).toBe('第一版守望');
+    const quarantined = fs.readdirSync(dir).filter((f) => f.includes('.corrupt-'));
+    expect(quarantined.length).toBe(1);
+  });
 });
 
 describe('network and launch boundaries', () => {
@@ -113,6 +133,21 @@ describe('network and launch boundaries', () => {
     }
     expect(validateExecutableLaunchTarget('C:\\Program Files\\App\\app.exe')).toBe(true);
     expect(validateExecutableLaunchTarget('code.exe')).toBe(true);
+  });
+
+  it('validates Linux launch targets strictly and rejects shells, scripts, and arguments', () => {
+    for (const target of [
+      '', '  ', '/bin/sh', '/usr/bin/bash', '/usr/bin/zsh', 'sh', 'bash', 'python3', 'node',
+      'perl', 'ruby', 'sudo', 'pkexec', 'xdg-open', '/tmp/run.sh', '/opt/app/hack.py',
+      '/usr/bin/code --inspect', '/usr/bin/../bin/code', '/usr/bin/code;id',
+      'code && whoami', 'C:\\Program Files\\App\\app.exe',
+    ]) {
+      expect(validateExecutableLaunchTarget(target, 'linux'), target).toBe(false);
+    }
+    expect(validateExecutableLaunchTarget('/usr/bin/code', 'linux')).toBe(true);
+    expect(validateExecutableLaunchTarget('/opt/obsidian/obsidian', 'linux')).toBe(true);
+    expect(validateExecutableLaunchTarget('code', 'linux')).toBe(true);
+    expect(validateExecutableLaunchTarget('firefox', 'linux')).toBe(true);
   });
 
   it('generates six-digit PINs for legacy callers', () => {

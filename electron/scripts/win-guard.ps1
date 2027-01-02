@@ -177,6 +177,57 @@ public static class FocusStarryWin32 {
     [DllImport("user32.dll")]
     public static extern bool IsIconic(IntPtr hWnd);
 
+    [DllImport("user32.dll")]
+    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    public static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetActiveWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetFocus(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool AllowSetForegroundWindow(int dwProcessId);
+
+    [DllImport("user32.dll")]
+    public static extern bool SetProcessDPIAware();
+
+    [DllImport("user32.dll")]
+    public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+
+    [DllImport("user32.dll")]
+    public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("gdi32.dll")]
+    public static extern IntPtr CreateRoundRectRgn(
+        int nLeftRect,
+        int nTopRect,
+        int nRightRect,
+        int nBottomRect,
+        int nWidthEllipse,
+        int nHeightEllipse
+    );
+
+    [DllImport("gdi32.dll")]
+    public static extern bool DeleteObject(IntPtr hObject);
+
+    [DllImport("user32.dll")]
+    public static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
 
@@ -187,8 +238,10 @@ public static class FocusStarryWin32 {
     public static extern bool CloseHandle(IntPtr hObject);
 
     private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    public const int SW_SHOW = 5;
     public const int SW_MINIMIZE = 6;
     public const int SW_RESTORE = 9;
+    private const int ASFW_ANY = -1;
 
     public class WindowItem {
         public string hwnd;
@@ -330,11 +383,88 @@ public static class FocusStarryWin32 {
         return ShowWindowAsync(h, SW_MINIMIZE);
     }
 
-    public static bool FocusHwnd(long hwndVal) {
+    public static bool ForceFocusHwnd(long hwndVal) {
+        IntPtr target = new IntPtr(hwndVal);
+        if (target == IntPtr.Zero) return false;
+        if (IsIconic(target)) {
+            ShowWindowAsync(target, SW_RESTORE);
+        } else if (!IsWindowVisible(target)) {
+            ShowWindowAsync(target, SW_SHOW);
+        }
+
+        IntPtr fg = GetForegroundWindow();
+        if (fg == target) {
+            BringWindowToTop(target);
+            return true;
+        }
+
+        uint fgPid = 0;
+        uint fgThread = (fg != IntPtr.Zero) ? GetWindowThreadProcessId(fg, out fgPid) : 0;
+        uint targetPid = 0;
+        uint targetThread = GetWindowThreadProcessId(target, out targetPid);
+        uint curThread = GetCurrentThreadId();
+
+        bool attachedCurToFg = false;
+        bool attachedTargetToFg = false;
+        bool attachedCurToTarget = false;
+        try {
+            AllowSetForegroundWindow(ASFW_ANY);
+            if (fgThread != 0 && fgThread != curThread) {
+                attachedCurToFg = AttachThreadInput(curThread, fgThread, true);
+            }
+            if (fgThread != 0 && targetThread != 0 && targetThread != fgThread) {
+                attachedTargetToFg = AttachThreadInput(targetThread, fgThread, true);
+            }
+            if (targetThread != 0 && targetThread != curThread && targetThread != fgThread) {
+                attachedCurToTarget = AttachThreadInput(curThread, targetThread, true);
+            }
+
+            BringWindowToTop(target);
+            SetForegroundWindow(target);
+            SetActiveWindow(target);
+            SetFocus(target);
+        } finally {
+            if (attachedCurToTarget) AttachThreadInput(curThread, targetThread, false);
+            if (attachedTargetToFg) AttachThreadInput(targetThread, fgThread, false);
+            if (attachedCurToFg) AttachThreadInput(curThread, fgThread, false);
+        }
+
+        return GetForegroundWindow() == target;
+    }
+
+    public static void EnablePerMonitorDpiAwareness() {
+        try {
+            if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) {
+                SetProcessDPIAware();
+            }
+        } catch {
+            try { SetProcessDPIAware(); } catch {}
+        }
+    }
+
+    public static bool ClipRoundedRectHwnd(long hwndVal, int radiusPx, int insetPx) {
         IntPtr h = new IntPtr(hwndVal);
         if (h == IntPtr.Zero) return false;
-        if (IsIconic(h)) ShowWindowAsync(h, SW_RESTORE);
-        return SetForegroundWindow(h);
+        RECT r;
+        if (!GetWindowRect(h, out r)) return false;
+        int w = r.Right - r.Left;
+        int ht = r.Bottom - r.Top;
+        if (w <= 6 || ht <= 6) return false;
+        int inset = Math.Max(0, Math.Min(insetPx, Math.Min(w, ht) / 4));
+        int innerH = ht - inset * 2;
+        int diameter = (radiusPx > 0) ? Math.Min(innerH, radiusPx * 2) : innerH;
+        IntPtr rgn = CreateRoundRectRgn(inset, inset, w - inset, ht - inset, diameter, diameter);
+        if (rgn == IntPtr.Zero) return false;
+        int res = SetWindowRgn(h, rgn, true);
+        if (res == 0) {
+            DeleteObject(rgn);
+            return false;
+        }
+        return true;
+    }
+
+    public static bool FocusHwnd(long hwndVal) {
+        return ForceFocusHwnd(hwndVal);
     }
 }
 "@
@@ -418,6 +548,7 @@ function Scan-InstalledApps {
     return @($ordered | Select-Object -First 80)
 }
 
+[FocusStarryWin32]::EnablePerMonitorDpiAwareness()
 [FocusStarryWin32]::StartEventHook()
 Emit-Json @{ type = "ready" }
 
@@ -476,6 +607,18 @@ while ($true) {
                 } elseif ($msg.cmd -eq "focus_hwnd") {
                     $ok = [FocusStarryWin32]::FocusHwnd([long]$msg.hwnd)
                     Emit-Json @{ type = "ack"; requestId = $msg.requestId; ok = $ok }
+                } elseif ($msg.cmd -eq "force_focus_hwnd") {
+                    $ok = [FocusStarryWin32]::ForceFocusHwnd([long]$msg.hwnd)
+                    if ($msg.requestId) {
+                        Emit-Json @{ type = "ack"; requestId = $msg.requestId; ok = $ok }
+                    }
+                } elseif ($msg.cmd -eq "clip_rounded_hwnd") {
+                    $radiusVal = if ($null -ne $msg.radiusPx) { [int]$msg.radiusPx } else { 0 }
+                    $insetVal = if ($null -ne $msg.insetPx) { [int]$msg.insetPx } else { 1 }
+                    $ok = [FocusStarryWin32]::ClipRoundedRectHwnd([long]$msg.hwnd, $radiusVal, $insetVal)
+                    if ($msg.requestId) {
+                        Emit-Json @{ type = "ack"; requestId = $msg.requestId; ok = $ok }
+                    }
                 } elseif ($msg.cmd -eq "quit") {
                     [FocusStarryWin32]::StopEventHook()
                     exit 0

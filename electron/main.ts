@@ -2,6 +2,7 @@ import {
   app,
   BrowserWindow,
   dialog,
+  globalShortcut,
   ipcMain,
   Menu,
   nativeImage,
@@ -14,6 +15,7 @@ import {
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
@@ -22,6 +24,7 @@ import type {
   AppState,
   BreakReminderDecision,
   BreakReminderPayload,
+  DevicePlatform,
   DistractionNudge,
   FocusPhase,
   FocusSession,
@@ -61,7 +64,8 @@ import {
 import { MAX_BACKUP_BYTES, sanitizeLaunchUrl, validateExecutableLaunchTarget } from '../shared/security';
 import { StateStore, type CredentialCipher } from './store';
 import { syncWithWebDav, testWebDavConnection } from './webdavSync';
-import { WinGuardHelper, type ForegroundEvent } from './winGuardHelper';
+import { LinuxGuardHelper } from './linuxGuardHelper';
+import { WinGuardHelper, type DesktopGuardHelper, type ForegroundEvent } from './winGuardHelper';
 
 type RendererView = 'main' | 'capsule' | 'interception' | 'break-reminder' | 'nudge';
 
@@ -74,25 +78,31 @@ const WIN_GUARD_SCRIPT_PATH = scriptCandidates.find((candidate) => fs.existsSync
 const DEV_SERVER_URL = !app.isPackaged && sanitizeLaunchUrl(process.env.VITE_DEV_SERVER_URL);
 const OFFLINE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';";
 
-const CAPSULE_WIDTH = 340;
-const CAPSULE_HEIGHT = 60;
-const NUDGE_WIDTH = 364;
-const NUDGE_HEIGHT = 158;
+const CAPSULE_WIDTH = 332;
+const CAPSULE_HEIGHT = 46;
+const NUDGE_WIDTH = 368;
+const NUDGE_HEIGHT = 174;
 const NUDGE_AUTO_HIDE_MS = 8500;
 const NUDGE_PREVIEW_AUTO_HIDE_MS = 6000;
 const RESIST_COOLDOWN_MS = 5000;
 const ALLOW_COOLDOWN_MS = 3000;
+const CURRENT_DEVICE: DevicePlatform = process.platform === 'linux' ? 'linux' : 'windows';
+const CURRENT_LAUNCH_PLATFORM: 'win32' | 'linux' = process.platform === 'linux' ? 'linux' : 'win32';
 
 const SELF_PROCESS_NAMES = new Set([
   'electron.exe',
+  'electron',
   'focus-starry.exe',
+  'focus-starry',
   'focusstarry.exe',
+  'focusstarry',
   '拾星专注.exe',
+  '拾星专注',
 ]);
 
 // Core singletons & runtime state
 let store: StateStore;
-let winGuardHelper: WinGuardHelper | null = null;
+let desktopGuard: DesktopGuardHelper | null = null;
 let appIcon: NativeImage | null = null;
 let tray: Tray | null = null;
 
@@ -130,6 +140,9 @@ let pendingNavTab: string | null = null;
 let isQuitting = false;
 let guardPaused = false;
 let lastGuardActive = false;
+let capsuleDragState: { cursorX: number; cursorY: number; winX: number; winY: number } | null = null;
+let interceptionShortcutsRegistered = false;
+let interceptionStage: 'pause' | 'unlock' = 'pause';
 
 const activeTempUnlocks = new Map<string, TempUnlockGrant>();
 const lastHwndByProc = new Map<string, string>();
@@ -341,7 +354,7 @@ function hardenWindowNavigation(win: BrowserWindow): void {
   });
 }
 
-function isTrustedIpcEvent(event: Electron.IpcMainInvokeEvent): boolean {
+function isTrustedIpcEvent(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
   const frame = event.senderFrame;
   return !!frame && frame === event.sender.mainFrame && isTrustedRendererUrl(frame.url);
 }
@@ -353,6 +366,16 @@ function handleTrustedIpc<Args extends unknown[]>(
   ipcMain.handle(channel, (event, ...args: Args) => {
     if (!isTrustedIpcEvent(event)) throw new Error('Untrusted IPC sender');
     return handler(event, ...args);
+  });
+}
+
+function onTrustedIpc<Args extends unknown[]>(
+  channel: string,
+  handler: (event: Electron.IpcMainEvent, ...args: Args) => void
+): void {
+  ipcMain.on(channel, (event, ...args: Args) => {
+    if (!isTrustedIpcEvent(event)) return;
+    handler(event, ...args);
   });
 }
 
@@ -374,8 +397,8 @@ function syncSupervisionEngines(sup?: SupervisionSettings): void {
 
 function computeGuardActive(): boolean {
   if (guardPaused) return false;
-  if (process.platform !== 'win32') return false;
-  return Boolean(winGuardHelper?.isRunning());
+  if (process.platform !== 'win32' && process.platform !== 'linux') return false;
+  return Boolean(desktopGuard?.isRunning());
 }
 
 async function buildRuntimeStatus(): Promise<RuntimeStatus> {
@@ -385,6 +408,12 @@ async function buildRuntimeStatus(): Promise<RuntimeStatus> {
     liveMonitor: tracker.getLiveState(),
     lanInfo: null,
     webDav: store.getSafeWebDavConfig(),
+    platform:
+      process.platform === 'linux'
+        ? 'linux'
+        : process.platform === 'darwin'
+          ? 'darwin'
+          : 'win32',
   };
 }
 
@@ -407,9 +436,9 @@ function sendToAllWindows(channel: string, payload: unknown): void {
 }
 
 function syncInstantWatchProcesses(now = Date.now()): void {
-  if (!winGuardHelper || !store) return;
+  if (!desktopGuard || !store) return;
   if (guardPaused || pendingInterception !== null || pendingBreakReminder !== null) {
-    winGuardHelper.setWatchProcesses([]);
+    desktopGuard.setWatchProcesses([]);
     return;
   }
   const state = store.getState();
@@ -432,7 +461,7 @@ function syncInstantWatchProcesses(now = Date.now()): void {
       }
     }
   }
-  winGuardHelper.setWatchProcesses(Array.from(procs));
+  desktopGuard.setWatchProcesses(Array.from(procs));
 }
 
 function broadcastState(state: AppState): void {
@@ -530,6 +559,12 @@ function createMainWindow(): BrowserWindow {
     }
   });
 
+  win.on('minimize', () => {
+    if (!isQuitting && store.getState().settings.minimizeToTray) {
+      win.hide();
+    }
+  });
+
   win.on('close', (event) => {
     if (!isQuitting && store.getState().settings.minimizeToTray) {
       event.preventDefault();
@@ -557,11 +592,11 @@ function createMainWindow(): BrowserWindow {
 
 function openAndFocusMainWindow(tab?: string): void {
   const win = createMainWindow();
-  if (win.isMinimized()) {
-    win.restore();
-  }
   if (!win.isVisible()) {
     win.show();
+  }
+  if (win.isMinimized()) {
+    win.restore();
   }
   win.focus();
 
@@ -571,6 +606,29 @@ function openAndFocusMainWindow(tab?: string): void {
     } else {
       pendingNavTab = tab;
     }
+  }
+}
+
+function getNativeWindowHandleString(win: BrowserWindow): string | null {
+  try {
+    const handleBuf = win.getNativeWindowHandle();
+    const hwnd =
+      handleBuf.length >= 8
+        ? handleBuf.readBigUInt64LE(0).toString()
+        : handleBuf.readUInt32LE(0).toString();
+    return hwnd && hwnd !== '0' ? hwnd : null;
+  } catch {
+    return null;
+  }
+}
+
+function applyCapsulePillRegion(win: BrowserWindow | null = capsuleWindow): void {
+  if (process.platform !== 'win32' || !win || win.isDestroyed() || !desktopGuard?.clipWindowRounded) {
+    return;
+  }
+  const hwnd = getNativeWindowHandleString(win);
+  if (hwnd) {
+    desktopGuard.clipWindowRounded(hwnd, CAPSULE_HEIGHT);
   }
 }
 
@@ -596,11 +654,14 @@ function ensureCapsuleWindow(): BrowserWindow {
     y,
     width: CAPSULE_WIDTH,
     height: CAPSULE_HEIGHT,
+    title: '',
     frame: false,
     transparent: true,
-    backgroundColor: '#00000000',
     alwaysOnTop: true,
     resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
     skipTaskbar: true,
     hasShadow: false,
     focusable: true,
@@ -623,6 +684,10 @@ function ensureCapsuleWindow(): BrowserWindow {
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   } catch {}
 
+  win.on('show', () => applyCapsulePillRegion(win));
+  win.on('focus', () => applyCapsulePillRegion(win));
+  win.on('blur', () => applyCapsulePillRegion(win));
+
   win.webContents.on('did-finish-load', () => {
     capsuleLoaded = true;
     if (!win.isDestroyed()) {
@@ -632,6 +697,7 @@ function ensureCapsuleWindow(): BrowserWindow {
           win.webContents.send('runtime:changed', status);
         }
       });
+      applyCapsulePillRegion(win);
       syncCapsuleVisibility();
     }
   });
@@ -644,6 +710,7 @@ function ensureCapsuleWindow(): BrowserWindow {
   });
 
   win.on('closed', () => {
+    capsuleDragState = null;
     capsuleWindow = null;
     capsuleLoaded = false;
   });
@@ -668,11 +735,12 @@ function syncCapsuleVisibility(): void {
   if (visible) {
     const win = ensureCapsuleWindow();
     if (!win.isDestroyed() && capsuleLoaded) {
-      positionCapsuleWindow(win);
       if (!win.isVisible()) {
+        positionCapsuleWindow(win);
         win.showInactive();
       }
       win.setAlwaysOnTop(true, 'floating');
+      applyCapsulePillRegion(win);
     }
   } else if (capsuleWindow && !capsuleWindow.isDestroyed() && capsuleWindow.isVisible()) {
     capsuleWindow.hide();
@@ -705,6 +773,50 @@ function clearPendingOverlayReveal(): void {
   awaitingReadyPromptId = null;
 }
 
+function unregisterInterceptionShortcuts(): void {
+  if (!interceptionShortcutsRegistered) return;
+  interceptionShortcutsRegistered = false;
+  try {
+    globalShortcut.unregister('Escape');
+  } catch {}
+  try {
+    globalShortcut.unregister('Return');
+  } catch {}
+}
+
+function registerInterceptionShortcuts(): void {
+  if (interceptionShortcutsRegistered || !pendingInterception || interceptionStage !== 'pause') {
+    return;
+  }
+  const dispatchResist = () => {
+    if (!pendingInterception || interceptionStage !== 'pause') return;
+    if (interceptionWindow && !interceptionWindow.isDestroyed() && interceptionWindow.isVisible()) {
+      interceptionWindow.webContents.send('interception:hotkey', 'resist');
+    }
+  };
+  let registeredAny = false;
+  try {
+    if (globalShortcut.register('Escape', dispatchResist)) registeredAny = true;
+  } catch {}
+  try {
+    if (globalShortcut.register('Return', dispatchResist)) registeredAny = true;
+  } catch {}
+  interceptionShortcutsRegistered = registeredAny;
+}
+
+function focusInterceptionWindowStrongly(win: BrowserWindow): void {
+  if (win.isDestroyed()) return;
+  win.focus();
+  win.moveTop();
+  win.webContents.focus();
+  if (process.platform === 'win32' && desktopGuard?.forceFocusWindow) {
+    const hwnd = getNativeWindowHandleString(win);
+    if (hwnd) {
+      desktopGuard.forceFocusWindow(hwnd);
+    }
+  }
+}
+
 function revealInterceptionWindowNow(win: BrowserWindow): void {
   clearPendingOverlayReveal();
   if (win.isDestroyed() || !pendingInterception) return;
@@ -712,8 +824,17 @@ function revealInterceptionWindowNow(win: BrowserWindow): void {
   win.setAlwaysOnTop(true, 'screen-saver');
   win.show();
   applyInterceptionDisplayBounds(win);
-  win.focus();
-  win.moveTop();
+  focusInterceptionWindowStrongly(win);
+  if (interceptionStage === 'pause') {
+    registerInterceptionShortcuts();
+  } else {
+    unregisterInterceptionShortcuts();
+  }
+  setTimeout(() => {
+    if (!win.isDestroyed() && win.isVisible() && pendingInterception) {
+      focusInterceptionWindowStrongly(win);
+    }
+  }, 90);
 }
 
 function dispatchInterceptionPromptAndReveal(
@@ -787,6 +908,8 @@ function ensureInterceptionWindow(): BrowserWindow {
     if (!isQuitting) {
       event.preventDefault();
       clearPendingOverlayReveal();
+      unregisterInterceptionShortcuts();
+      interceptionStage = 'pause';
       // Guard against Alt+F4 leaving pendingInterception permanently stuck
       if (pendingInterception && !pendingInterception.isTest) {
         cooldownUntilByProc.set(
@@ -799,11 +922,18 @@ function ensureInterceptionWindow(): BrowserWindow {
       try {
         win.webContents.send('interception:clear');
       } catch {}
+      syncInstantWatchProcesses();
     }
+  });
+
+  win.webContents.on('render-process-gone', () => {
+    unregisterInterceptionShortcuts();
   });
 
   win.on('closed', () => {
     clearPendingOverlayReveal();
+    unregisterInterceptionShortcuts();
+    interceptionStage = 'pause';
     interceptionWindow = null;
     interceptionLoaded = false;
   });
@@ -814,6 +944,7 @@ function ensureInterceptionWindow(): BrowserWindow {
 
 function showInterceptionOverlay(payload: InterceptionPromptPayload): void {
   hideNudgeWindow(true);
+  interceptionStage = 'pause';
   const stamped: InterceptionPromptPayload = {
     ...payload,
     promptId: ++interceptionPromptSeq,
@@ -830,6 +961,8 @@ function showInterceptionOverlay(payload: InterceptionPromptPayload): void {
 
 function hideInterceptionOverlay(): void {
   clearPendingOverlayReveal();
+  unregisterInterceptionShortcuts();
+  interceptionStage = 'pause';
   if (interceptionWindow && !interceptionWindow.isDestroyed()) {
     if (interceptionWindow.isVisible()) {
       interceptionWindow.hide();
@@ -1123,8 +1256,8 @@ function handleBreakDecision(decision: BreakReminderDecision): AppState {
 
 function positionNudgeWindow(win: BrowserWindow): void {
   const { workArea } = screen.getPrimaryDisplay();
-  const x = Math.round(workArea.x + workArea.width - 376);
-  const y = Math.round(workArea.y + workArea.height - 170);
+  const x = Math.round(workArea.x + workArea.width - (NUDGE_WIDTH + 12));
+  const y = Math.round(workArea.y + workArea.height - (NUDGE_HEIGHT + 12));
   win.setBounds({ x, y, width: NUDGE_WIDTH, height: NUDGE_HEIGHT });
 }
 
@@ -1135,8 +1268,8 @@ function ensureNudgeWindow(): BrowserWindow {
 
   nudgeLoaded = false;
   const { workArea } = screen.getPrimaryDisplay();
-  const x = Math.round(workArea.x + workArea.width - 376);
-  const y = Math.round(workArea.y + workArea.height - 170);
+  const x = Math.round(workArea.x + workArea.width - (NUDGE_WIDTH + 12));
+  const y = Math.round(workArea.y + workArea.height - (NUDGE_HEIGHT + 12));
 
   const win = new BrowserWindow({
     x,
@@ -1147,7 +1280,7 @@ function ensureNudgeWindow(): BrowserWindow {
     transparent: true,
     backgroundColor: '#00000000',
     alwaysOnTop: true,
-    focusable: false,
+    focusable: true,
     skipTaskbar: true,
     resizable: false,
     movable: false,
@@ -1298,7 +1431,7 @@ function startFocusSessionInternal(params: {
       plannedMinutes,
       tagId: params.tagId,
       tagName: params.tagName,
-      device: 'windows',
+      device: CURRENT_DEVICE,
       updatedAt: now,
     };
     return { ...current, activeFocus };
@@ -1406,7 +1539,7 @@ function completeActiveFocusInternal(
           id: crypto.randomUUID(),
           createdAt: now + i,
           source: 'focus_completed',
-          device: 'windows',
+          device: CURRENT_DEVICE,
           label: `专注 · ${af.tagName} ${actualMinutes} 分钟`,
           focusTagId: af.tagId,
           durationMinutes: actualMinutes,
@@ -1429,7 +1562,7 @@ function completeActiveFocusInternal(
       completed: Boolean(completed),
       tagId: af.tagId,
       tagName: af.tagName,
-      device: 'windows',
+      device: CURRENT_DEVICE,
       starId: primaryStar?.id,
       activityReport: report,
     };
@@ -1534,10 +1667,10 @@ const DIRECT_SEARCH_URLS: Record<string, (encodedQuery: string) => string> = {
 };
 
 async function listGuardApps(installed: boolean): Promise<RunningWindowInfo[]> {
-  if (!winGuardHelper) return [];
+  if (!desktopGuard) return [];
   const items = installed
-    ? await winGuardHelper.listInstalledApps()
-    : await winGuardHelper.listRunningWindows();
+    ? await desktopGuard.listInstalledApps()
+    : await desktopGuard.listRunningWindows();
   // Both helper queries include live windows. Never turn their titles into saved app names.
   if (!store.getState().supervision.privacyRedactTitles) return items;
   return items.map((item) => item.pid ? { ...item, windowTitle: '' } : item);
@@ -1568,10 +1701,25 @@ async function launchPositiveAppInternal(appId: string): Promise<void> {
     return;
   }
 
-  const rawExe = target.executablePath;
-  if (!rawExe || !validateExecutableLaunchTarget(rawExe)) return;
+  let rawExe = target.executablePath?.trim() || '';
+  if (process.platform === 'linux') {
+    if (rawExe.toLowerCase() === 'code.exe') rawExe = 'code';
+    else if (rawExe.toLowerCase() === 'obsidian.exe') rawExe = 'obsidian';
+  }
+  if (!rawExe || !validateExecutableLaunchTarget(rawExe, CURRENT_LAUNCH_PLATFORM)) return;
   try {
-    if (path.win32.isAbsolute(rawExe) && (!fs.existsSync(rawExe) || !fs.statSync(rawExe).isFile())) return;
+    if (process.platform === 'linux') {
+      if (path.posix.isAbsolute(rawExe)) {
+        if (!fs.existsSync(rawExe)) return;
+        const resolved = fs.realpathSync(rawExe);
+        if (!validateExecutableLaunchTarget(resolved, 'linux')) return;
+        const stat = fs.statSync(resolved);
+        if (!stat.isFile() || (stat.mode & 0o111) === 0) return;
+        rawExe = resolved;
+      }
+    } else if (path.win32.isAbsolute(rawExe) && (!fs.existsSync(rawExe) || !fs.statSync(rawExe).isFile())) {
+      return;
+    }
     const child = spawn(rawExe, [], { detached: true, stdio: 'ignore', shell: false });
     child.once('error', () => console.warn('[Main] Could not start positive app'));
     child.unref();
@@ -1671,7 +1819,7 @@ function handleForegroundEvent(ev: ForegroundEvent): void {
   };
 
   if (ev.hwnd) {
-    void winGuardHelper?.minimizeWindow(ev.hwnd);
+    void desktopGuard?.minimizeWindow(ev.hwnd);
   }
   showInterceptionOverlay(payload);
 }
@@ -1730,6 +1878,7 @@ function handleInterceptionDecision(
 
   // Test preview leaves real stats, stars, and temporary unlock timers untouched.
   if (prompt.isTest) {
+    syncInstantWatchProcesses();
     return { state: store.getState() };
   }
 
@@ -1742,7 +1891,7 @@ function handleInterceptionDecision(
     cooldownUntilByProc.set(canonicalKey, now + RESIST_COOLDOWN_MS);
     const hwndToMinimize = prompt.hwnd || lastHwndByProc.get(canonicalKey);
     if (hwndToMinimize) {
-      void winGuardHelper?.minimizeWindow(hwndToMinimize);
+      void desktopGuard?.minimizeWindow(hwndToMinimize);
     }
 
     let earnedStar: StarRecord | undefined;
@@ -1751,7 +1900,7 @@ function handleInterceptionDecision(
         id: crypto.randomUUID(),
         createdAt: now,
         source: 'interception_resisted',
-        device: 'windows',
+        device: CURRENT_DEVICE,
         label: isExpiredPrompt
           ? `按时放下 · ${prompt.displayName}`
           : `温柔克制 · ${prompt.displayName}`,
@@ -1766,7 +1915,7 @@ function handleInterceptionDecision(
         displayName: prompt.displayName,
         outcome: isExpiredPrompt ? 'timeout_resisted' : 'resisted',
         reason: decision.reason?.trim() || undefined,
-        device: 'windows',
+        device: CURRENT_DEVICE,
         starId: star.id,
       };
 
@@ -1782,7 +1931,7 @@ function handleInterceptionDecision(
   }
 
   // Action === 'allow': grant bounded temporary unlock and gently restore target window
-  const grantedMinutes = clamp(Math.round(decision.grantedMinutes ?? 5), 1, 180);
+  const grantedMinutes = clamp(Math.round(decision.grantedMinutes ?? 3), 1, 180);
   const reason = decision.reason?.trim() || '临时放行';
 
   const grant: TempUnlockGrant = {
@@ -1806,7 +1955,7 @@ function handleInterceptionDecision(
       outcome: isExpiredPrompt ? 'timeout_extended' : 'allowed_timed',
       grantedMinutes,
       reason,
-      device: 'windows',
+      device: CURRENT_DEVICE,
     };
     return {
       ...current,
@@ -1819,7 +1968,7 @@ function handleInterceptionDecision(
 
   const hwndToFocus = prompt.hwnd || lastHwndByProc.get(canonicalKey);
   if (hwndToFocus) {
-    void winGuardHelper?.focusWindow(hwndToFocus);
+    void desktopGuard?.focusWindow(hwndToFocus);
   }
 
   return { state: nextState };
@@ -1839,7 +1988,7 @@ function handleEndTempUnlockEarly(processName: string): { state: AppState; star?
 
   const hwnd = lastHwndByProc.get(canonicalKey);
   if (hwnd) {
-    void winGuardHelper?.minimizeWindow(hwnd);
+    void desktopGuard?.minimizeWindow(hwnd);
   }
 
   const stateBefore = store.getState();
@@ -1859,7 +2008,7 @@ function handleEndTempUnlockEarly(processName: string): { state: AppState; star?
       id: crypto.randomUUID(),
       createdAt: now,
       source: 'interception_resisted',
-      device: 'windows',
+      device: CURRENT_DEVICE,
       label: `提前放下 · ${displayName}`,
       appName: displayName,
     });
@@ -1872,7 +2021,7 @@ function handleEndTempUnlockEarly(processName: string): { state: AppState; star?
       displayName,
       outcome: 'timeout_resisted',
       reason: '提前结束临时放行',
-      device: 'windows',
+      device: CURRENT_DEVICE,
       starId: star.id,
     };
 
@@ -1914,8 +2063,16 @@ function startOneSecondTicker(): void {
       syncCapsuleVisibility();
       shouldBroadcastRuntime = true;
 
-      if (!guardPaused && pendingInterception === null && pendingBreakReminder === null) {
-        const { canonicalKey, grant } = expiredGrants[0];
+      const currentFgCanonical =
+        !latestForegroundSample.isSelf && latestForegroundSample.processName
+          ? getCanonicalIdentity(latestForegroundSample.processName)
+          : '';
+      const activeExpired = expiredGrants.find(
+        ({ canonicalKey }) => canonicalKey === currentFgCanonical
+      );
+
+      if (activeExpired && !guardPaused && pendingInterception === null && pendingBreakReminder === null) {
+        const { canonicalKey, grant } = activeExpired;
         const state = store.getState();
         const rule = state.rules.find(
           (r) =>
@@ -1927,7 +2084,7 @@ function startOneSecondTicker(): void {
         const usage = getAppTodayUsage(state.interceptions, grant.processName, now, rule?.processAliases);
         const hwnd = lastHwndByProc.get(canonicalKey);
         if (hwnd) {
-          void winGuardHelper?.minimizeWindow(hwnd);
+          void desktopGuard?.minimizeWindow(hwnd);
         }
 
         const activeFocusTagName =
@@ -2067,7 +2224,9 @@ async function runWebDavSync(): Promise<{ ok: boolean; message: string; state?: 
   webDavSyncInFlight = true;
   try {
     const config = store.getWebDavConfig();
-    const res = await syncWithWebDav(config, store.getState());
+    const res = await syncWithWebDav(config, store.getState(), {
+      getFreshLocalState: () => store.getState(),
+    });
     const now = Date.now();
 
     store.saveWebDavConfig({
@@ -2111,11 +2270,61 @@ function rescheduleWebDavTimer(): void {
 }
 
 function applyLaunchOnStartup(enabled: boolean): void {
-  if (process.platform !== 'win32' && process.platform !== 'darwin') return;
-  try {
-    app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
-  } catch (err) {
-    console.warn('[Main] Failed to apply launchOnStartup:', err);
+  if (process.platform === 'win32' || process.platform === 'darwin') {
+    try {
+      app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
+    } catch (err) {
+      console.warn('[Main] Failed to apply launchOnStartup:', err);
+    }
+    return;
+  }
+
+  if (process.platform === 'linux') {
+    try {
+      const xdgConfig = process.env.XDG_CONFIG_HOME;
+      const configBase =
+        xdgConfig && path.posix.isAbsolute(xdgConfig) && !xdgConfig.includes('\0')
+          ? xdgConfig
+          : path.join(os.homedir(), '.config');
+      const autostartDir = path.join(configBase, 'autostart');
+      const desktopFile = path.join(autostartDir, 'focus-starry.desktop');
+
+      if (!enabled) {
+        if (fs.existsSync(desktopFile)) {
+          fs.unlinkSync(desktopFile);
+        }
+        return;
+      }
+
+      const appImagePath = process.env.APPIMAGE?.trim();
+      const rawExec =
+        appImagePath &&
+        path.posix.isAbsolute(appImagePath) &&
+        fs.existsSync(appImagePath) &&
+        fs.statSync(appImagePath).isFile()
+          ? appImagePath
+          : process.execPath;
+
+      if (!rawExec || /[\r\n\0"`$\\]/.test(rawExec)) {
+        return;
+      }
+
+      fs.mkdirSync(autostartDir, { recursive: true });
+      const content = [
+        '[Desktop Entry]',
+        'Type=Application',
+        'Version=1.0',
+        'Name=FocusStarry',
+        'Comment=Local-first focus guardian & cosmic companion',
+        `Exec="${rawExec}"`,
+        'Terminal=false',
+        'X-GNOME-Autostart-enabled=true',
+        '',
+      ].join('\n');
+      fs.writeFileSync(desktopFile, content, { encoding: 'utf8', mode: 0o600 });
+    } catch (err) {
+      console.warn('[Main] Failed to apply Linux autostart desktop entry:', err);
+    }
   }
 }
 
@@ -2146,7 +2355,7 @@ function registerIpcHandlers(): void {
         const star = createStarForReward(current.stars, {
           id: crypto.randomUUID(),
           source: params.source ?? 'manual_restraint',
-          device: 'windows',
+          device: CURRENT_DEVICE,
           label: params.label,
           appName: params.appName,
           durationMinutes: params.durationMinutes,
@@ -2164,7 +2373,7 @@ function registerIpcHandlers(): void {
                 processName: (params.appName || 'manual-restraint').toLowerCase(),
                 displayName: params.appName || '主动放下',
                 outcome: 'resisted' as const,
-                device: 'windows' as const,
+                device: CURRENT_DEVICE,
                 starId: star.id,
               },
             ]
@@ -2571,7 +2780,7 @@ function registerIpcHandlers(): void {
         const safeExe =
           rawExe === undefined
             ? existing?.executablePath
-            : rawExe && validateExecutableLaunchTarget(rawExe)
+            : rawExe && validateExecutableLaunchTarget(rawExe, CURRENT_LAUNCH_PLATFORM)
               ? rawExe
               : undefined;
         const built: PositiveApp = {
@@ -2749,14 +2958,21 @@ function registerIpcHandlers(): void {
   handleTrustedIpc('guard:pickExe', async (): Promise<RunningWindowInfo | null> => {
     try {
       const parentWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
-      const options: Electron.OpenDialogOptions = {
-        title: '选择 Windows 应用程序 (.exe)',
-        properties: ['openFile'],
-        filters: [
-          { name: 'Windows 应用程序', extensions: ['exe'] },
-          { name: '所有文件', extensions: ['*'] },
-        ],
-      };
+      const options: Electron.OpenDialogOptions =
+        process.platform === 'linux'
+          ? {
+              title: '选择 Linux 应用程序可执行文件',
+              properties: ['openFile'],
+              filters: [{ name: '所有文件', extensions: ['*'] }],
+            }
+          : {
+              title: '选择 Windows 应用程序 (.exe)',
+              properties: ['openFile'],
+              filters: [
+                { name: 'Windows 应用程序', extensions: ['exe'] },
+                { name: '所有文件', extensions: ['*'] },
+              ],
+            };
       const result = parentWin
         ? await dialog.showOpenDialog(parentWin, options)
         : await dialog.showOpenDialog(options);
@@ -2766,18 +2982,23 @@ function registerIpcHandlers(): void {
       }
 
       const exePath = result.filePaths[0];
+      if (!fs.existsSync(exePath) || !fs.statSync(exePath).isFile()) {
+        return null;
+      }
       const baseWithExt = path.basename(exePath);
       const processName = normalizeProcessName(baseWithExt);
       const windowTitle = path.basename(exePath, path.extname(exePath)) || baseWithExt;
 
       let iconDataUrl: string | undefined;
-      try {
-        const icon = await app.getFileIcon(exePath, { size: 'normal' });
-        if (icon && !icon.isEmpty()) {
-          iconDataUrl = icon.toDataURL();
+      if (process.platform === 'win32') {
+        try {
+          const icon = await app.getFileIcon(exePath, { size: 'normal' });
+          if (icon && !icon.isEmpty()) {
+            iconDataUrl = icon.toDataURL();
+          }
+        } catch (err) {
+          console.warn('[Main] app.getFileIcon failed for', exePath, err);
         }
-      } catch (err) {
-        console.warn('[Main] app.getFileIcon failed for', exePath, err);
       }
 
       return {
@@ -2813,6 +3034,22 @@ function registerIpcHandlers(): void {
       event.sender === interceptionWindow.webContents
     ) {
       revealInterceptionWindowNow(interceptionWindow);
+    }
+  });
+  handleTrustedIpc('interception:setStage', (event, stage: unknown) => {
+    if (
+      !interceptionWindow ||
+      interceptionWindow.isDestroyed() ||
+      event.sender !== interceptionWindow.webContents
+    ) {
+      return;
+    }
+    const nextStage = stage === 'unlock' ? 'unlock' : 'pause';
+    interceptionStage = nextStage;
+    if (nextStage === 'pause' && pendingInterception && interceptionWindow.isVisible()) {
+      registerInterceptionShortcuts();
+    } else {
+      unregisterInterceptionShortcuts();
     }
   });
   handleTrustedIpc('interception:decide', (_event, decision: InterceptionDecision) =>
@@ -2915,19 +3152,64 @@ function registerIpcHandlers(): void {
 
   handleTrustedIpc('stars:resetZero', () => {
     lastEarnedStar = null;
+    const now = Date.now();
     const nextState = store.mutateState((current) => ({
       ...current,
       stars: [],
       interceptions: [],
+      starsResetAt: now,
     }));
     broadcastState(nextState);
     void broadcastRuntimeStatus();
     return nextState;
   });
 
+  // Floating Capsule Native-Free Drag (prevents Windows transparent titlebar bleed)
+  onTrustedIpc('capsule:dragStart', (event) => {
+    if (!capsuleWindow || capsuleWindow.isDestroyed() || event.sender !== capsuleWindow.webContents) {
+      return;
+    }
+    const cursor = screen.getCursorScreenPoint();
+    const bounds = capsuleWindow.getBounds();
+    capsuleDragState = {
+      cursorX: cursor.x,
+      cursorY: cursor.y,
+      winX: bounds.x,
+      winY: bounds.y,
+    };
+  });
+
+  onTrustedIpc('capsule:dragMove', (event) => {
+    if (
+      !capsuleDragState ||
+      !capsuleWindow ||
+      capsuleWindow.isDestroyed() ||
+      event.sender !== capsuleWindow.webContents
+    ) {
+      return;
+    }
+    const cursor = screen.getCursorScreenPoint();
+    const nextX = Math.round(capsuleDragState.winX + (cursor.x - capsuleDragState.cursorX));
+    const nextY = Math.round(capsuleDragState.winY + (cursor.y - capsuleDragState.cursorY));
+    capsuleWindow.setBounds({ x: nextX, y: nextY, width: CAPSULE_WIDTH, height: CAPSULE_HEIGHT });
+  });
+
+  onTrustedIpc('capsule:dragEnd', (event) => {
+    if (!capsuleWindow || capsuleWindow.isDestroyed() || event.sender !== capsuleWindow.webContents) {
+      return;
+    }
+    capsuleDragState = null;
+    applyCapsulePillRegion(capsuleWindow);
+  });
+
   // Window Controls
   handleTrustedIpc('window:minimize', () => {
-    mainWindow?.minimize();
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (store.getState().settings.minimizeToTray) {
+      mainWindow.hide();
+    } else {
+      mainWindow.minimize();
+    }
   });
 
   handleTrustedIpc('window:maximize', () => {
@@ -2975,8 +3257,18 @@ if (!gotSingleInstanceLock) {
     }
 
     const { safeStorage } = require('electron') as typeof import('electron');
+    const isStrongSafeStorageAvailable = (): boolean => {
+      if (!safeStorage.isEncryptionAvailable()) return false;
+      if (process.platform === 'linux' && typeof safeStorage.getSelectedStorageBackend === 'function') {
+        const backend = safeStorage.getSelectedStorageBackend();
+        if (backend === 'basic_text' || backend === 'unknown') {
+          return false;
+        }
+      }
+      return true;
+    };
     const cipher: CredentialCipher = {
-      isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
+      isEncryptionAvailable: isStrongSafeStorageAvailable,
       encrypt: (text) => safeStorage.encryptString(text).toString('base64'),
       decrypt: (b64) => safeStorage.decryptString(Buffer.from(b64, 'base64')),
     };
@@ -2994,17 +3286,35 @@ if (!gotSingleInstanceLock) {
     createMainWindow();
     syncCapsuleVisibility();
 
-    // Start native Windows foreground monitor helper
+    // Start native foreground monitor helper (Windows or Linux X11)
     if (process.platform === 'win32') {
       if (fs.existsSync(WIN_GUARD_SCRIPT_PATH)) {
-        winGuardHelper = new WinGuardHelper(WIN_GUARD_SCRIPT_PATH, (ev) => {
-          handleForegroundEvent(ev);
-        });
-        winGuardHelper.start();
+        desktopGuard = new WinGuardHelper(
+          WIN_GUARD_SCRIPT_PATH,
+          (ev) => {
+            handleForegroundEvent(ev);
+          },
+          () => {
+            applyCapsulePillRegion();
+          }
+        );
+        desktopGuard.start();
         syncInstantWatchProcesses();
       } else {
         console.warn(`[Main] win-guard.ps1 not found at ${WIN_GUARD_SCRIPT_PATH}`);
       }
+    } else if (process.platform === 'linux') {
+      desktopGuard = new LinuxGuardHelper(
+        (ev) => {
+          handleForegroundEvent(ev);
+        },
+        () => {
+          lastGuardActive = computeGuardActive();
+          void broadcastRuntimeStatus();
+        }
+      );
+      desktopGuard.start();
+      syncInstantWatchProcesses();
     }
 
     applyLaunchOnStartup(store.getState().settings.launchOnStartup);
@@ -3024,6 +3334,7 @@ if (!gotSingleInstanceLock) {
     screen.on('display-metrics-changed', () => {
       if (capsuleWindow && !capsuleWindow.isDestroyed()) {
         positionCapsuleWindow(capsuleWindow);
+        applyCapsulePillRegion(capsuleWindow);
       }
       if (interceptionWindow && !interceptionWindow.isDestroyed() && interceptionWindow.isVisible()) {
         applyInterceptionDisplayBounds(interceptionWindow);
@@ -3045,6 +3356,10 @@ if (!gotSingleInstanceLock) {
     openAndFocusMainWindow();
   });
 
+  app.on('will-quit', () => {
+    unregisterInterceptionShortcuts();
+  });
+
   app.on('window-all-closed', () => {
     if (isQuitting || !store?.getState().settings.minimizeToTray) {
       isQuitting = true;
@@ -3055,6 +3370,7 @@ if (!gotSingleInstanceLock) {
   app.on('before-quit', () => {
     isQuitting = true;
     breakAllowClose = true;
+    unregisterInterceptionShortcuts();
 
     if (tickerTimer) {
       clearInterval(tickerTimer);
@@ -3069,8 +3385,8 @@ if (!gotSingleInstanceLock) {
       nudgeAutoHideTimer = null;
     }
 
-    winGuardHelper?.stop();
-    winGuardHelper = null;
+    desktopGuard?.stop();
+    desktopGuard = null;
 
     if (capsuleWindow && !capsuleWindow.isDestroyed()) {
       capsuleWindow.destroy();

@@ -17,6 +17,8 @@ export interface StarfieldCanvasProps {
   show3DConstellations?: boolean;
   onSelectStar?: (star: StarRecord) => void;
   compact?: boolean;
+  paused?: boolean;
+  lowPower?: boolean;
   className?: string;
 }
 
@@ -911,13 +913,14 @@ const POLE = Math.PI / 2 - .0001;
 
 export const StarfieldCanvas: React.FC<StarfieldCanvasProps> = ({
   stars, theme = 'aurora', companionAnimal = 'cat', focusConstellationId = null,
-  highlightStarId = null, show3DConstellations = true, onSelectStar, compact = false, className = '',
+  highlightStarId = null, show3DConstellations = true, onSelectStar, compact = false,
+  paused = false, lowPower = false, className = '',
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const labelElsRef = useRef(new Map<string, HTMLDivElement>());
   const [hoveredInfo, setHoveredInfo] = useState<HoveredStarInfo | null>(null);
   const [webglError, setWebglError] = useState(false);
-  const props = { stars, theme, companionAnimal, focusConstellationId, highlightStarId, show3DConstellations, onSelectStar, compact };
+  const props = { stars, theme, companionAnimal, focusConstellationId, highlightStarId, show3DConstellations, onSelectStar, compact, paused, lowPower };
   const live = useRef(props);
   useEffect(() => { live.current = props; });
 
@@ -1169,12 +1172,26 @@ export const StarfieldCanvas: React.FC<StarfieldCanvasProps> = ({
 
     let frame = 0;
     let previousTime = 0;
+    let lastDrawMs = 0;
+    let contextLost = false;
     function animate(now: number) {
+      if (document.hidden || contextLost) {
+        frame = 0;
+        return;
+      }
       frame = requestAnimationFrame(animate);
+      const current = live.current;
+      if (current.paused) {
+        previousTime = now;
+        return;
+      }
+      if (current.lowPower && lastDrawMs && now - lastDrawMs < 66) {
+        return;
+      }
+      lastDrawMs = now;
       const first = !previousTime;
       const dt = first ? 0 : Math.min(.1, Math.max(0, (now - previousTime) / 1000));
       previousTime = now;
-      const current = live.current;
       if (motion.matches && staticFrame === current) return;
       staticFrame = motion.matches ? current : undefined;
       const instant = motion.matches || first;
@@ -1370,10 +1387,47 @@ export const StarfieldCanvas: React.FC<StarfieldCanvasProps> = ({
       renderer.setRenderTarget(null);
       renderer.render(sky, camera);
     }
-    frame = requestAnimationFrame(animate);
+    const resumeLoop = () => {
+      if (!document.hidden && !contextLost && frame === 0) {
+        previousTime = 0;
+        frame = requestAnimationFrame(animate);
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (frame) {
+          cancelAnimationFrame(frame);
+          frame = 0;
+        }
+      } else {
+        resumeLoop();
+      }
+    };
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      contextLost = true;
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+    };
+    const onContextRestored = () => {
+      contextLost = false;
+      resumeLoop();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    dom.addEventListener('webglcontextlost', onContextLost);
+    dom.addEventListener('webglcontextrestored', onContextRestored);
+
+    if (!document.hidden) {
+      frame = requestAnimationFrame(animate);
+    }
 
     return () => {
-      cancelAnimationFrame(frame);
+      if (frame) cancelAnimationFrame(frame);
+      document.removeEventListener('visibilitychange', onVisibility);
+      dom.removeEventListener('webglcontextlost', onContextLost);
+      dom.removeEventListener('webglcontextrestored', onContextRestored);
       observer.disconnect();
       window.removeEventListener('resize', resize);
       dom.removeEventListener('pointerdown', onDown);
@@ -1397,7 +1451,7 @@ export const StarfieldCanvas: React.FC<StarfieldCanvasProps> = ({
   const containerWidth = containerRef.current?.clientWidth ?? 800;
   const containerHeight = containerRef.current?.clientHeight ?? 600;
   const tooltipLeft = hoveredInfo
-    ? Math.max(124, Math.min(containerWidth - 124, hoveredInfo.screenX))
+    ? Math.max(150, Math.min(containerWidth - 150, hoveredInfo.screenX))
     : 0;
   const tooltipPlaceBelow = hoveredInfo ? hoveredInfo.screenY < 138 : false;
   const tooltipTop = hoveredInfo

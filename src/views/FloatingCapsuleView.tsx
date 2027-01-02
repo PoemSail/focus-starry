@@ -36,6 +36,48 @@ export const FloatingCapsuleView: React.FC = () => {
   const [rewardFlash, setRewardFlash] = useState<RewardFlash | null>(null);
 
   const flashTimerRef = useRef<number | null>(null);
+  const draggingRef = useRef(false);
+
+  const handlePillPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, a, input, [data-no-drag="true"]')) {
+        return;
+      }
+      draggingRef.current = true;
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {}
+      client.startCapsuleDrag();
+    },
+    [client]
+  );
+
+  const handlePillPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!draggingRef.current) return;
+      if ((e.buttons & 1) === 0) {
+        draggingRef.current = false;
+        client.endCapsuleDrag();
+        return;
+      }
+      client.moveCapsuleDrag();
+    },
+    [client]
+  );
+
+  const handlePillPointerUp = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!draggingRef.current) return;
+      draggingRef.current = false;
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {}
+      client.endCapsuleDrag();
+    },
+    [client]
+  );
 
   useEffect(() => {
     document.body.classList.add('transparent-window');
@@ -150,7 +192,7 @@ export const FloatingCapsuleView: React.FC = () => {
           ? 'bg-amber-300'
           : 'bg-emerald-300 shadow-[0_0_9px_rgba(52,211,153,0.95)]',
         pulseBg: 'bg-emerald-400',
-        borderClass: 'border-emerald-300/38 shadow-[0_12px_36px_rgba(6,78,59,0.52),inset_0_1px_0_rgba(209,250,229,0.28)]',
+        borderClass: 'border-emerald-300/38 shadow-[inset_0_1px_0_rgba(209,250,229,0.28)]',
         sheenGradient:
           'linear-gradient(90deg, transparent, rgba(52, 211, 153, 0.55), rgba(45, 212, 191, 0.48), transparent)',
         clockClass: 'text-emerald-100',
@@ -166,7 +208,7 @@ export const FloatingCapsuleView: React.FC = () => {
           ? 'bg-amber-200'
           : 'bg-amber-300 shadow-[0_0_9px_rgba(251,191,36,0.95)]',
         pulseBg: 'bg-amber-400',
-        borderClass: 'border-amber-300/42 shadow-[0_12px_36px_rgba(120,53,15,0.48),inset_0_1px_0_rgba(254,243,199,0.3)]',
+        borderClass: 'border-amber-300/42 shadow-[inset_0_1px_0_rgba(254,243,199,0.3)]',
         sheenGradient:
           'linear-gradient(90deg, transparent, rgba(251, 191, 36, 0.58), rgba(253, 224, 71, 0.42), transparent)',
         clockClass: 'text-amber-100',
@@ -181,7 +223,7 @@ export const FloatingCapsuleView: React.FC = () => {
         label: activeFocus.tagName,
         dotBg: 'bg-amber-300/90',
         pulseBg: '',
-        borderClass: 'border-indigo-200/24 shadow-[0_12px_36px_rgba(6,12,38,0.68),inset_0_1px_0_rgba(255,255,255,0.16)]',
+        borderClass: 'border-indigo-200/24 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]',
         sheenGradient:
           'linear-gradient(90deg, transparent, rgba(251, 191, 36, 0.35), transparent)',
         clockClass: 'text-amber-100/90',
@@ -196,8 +238,7 @@ export const FloatingCapsuleView: React.FC = () => {
         label: `已偏离 · ${current}`,
         dotBg: 'bg-rose-400 shadow-[0_0_10px_rgba(251,113,133,1)]',
         pulseBg: 'bg-rose-500',
-        borderClass:
-          'border-rose-400/65 shadow-[0_12px_36px_rgba(159,18,57,0.52),0_0_18px_rgba(244,63,94,0.28),inset_0_1px_0_rgba(255,228,230,0.36)]',
+        borderClass: 'border-rose-400/65 shadow-[inset_0_1px_0_rgba(255,228,230,0.36)]',
         sheenGradient:
           'linear-gradient(90deg, transparent, rgba(251, 113, 133, 0.8), rgba(244, 63, 94, 0.6), transparent)',
         clockClass: 'text-rose-100',
@@ -211,8 +252,7 @@ export const FloatingCapsuleView: React.FC = () => {
         label: `缓冲 ${lm.streakSeconds}/${lm.graceSeconds}s`,
         dotBg: 'bg-amber-300 shadow-[0_0_9px_rgba(251,191,36,0.95)]',
         pulseBg: 'bg-amber-400',
-        borderClass:
-          'border-amber-300/48 shadow-[0_12px_36px_rgba(120,53,15,0.44),inset_0_1px_0_rgba(254,243,199,0.28)]',
+        borderClass: 'border-amber-300/48 shadow-[inset_0_1px_0_rgba(254,243,199,0.28)]',
         sheenGradient:
           'linear-gradient(90deg, transparent, rgba(251, 191, 36, 0.62), rgba(253, 186, 116, 0.45), transparent)',
         clockClass: 'text-amber-100',
@@ -226,8 +266,7 @@ export const FloatingCapsuleView: React.FC = () => {
         label: lm.currentLabel,
         dotBg: 'bg-emerald-300 shadow-[0_0_9px_rgba(52,211,153,0.95)]',
         pulseBg: 'bg-emerald-400',
-        borderClass:
-          'border-emerald-300/36 shadow-[0_12px_36px_rgba(6,44,68,0.6),inset_0_1px_0_rgba(209,250,229,0.25)]',
+        borderClass: 'border-emerald-300/36 shadow-[inset_0_1px_0_rgba(209,250,229,0.25)]',
         sheenGradient:
           'linear-gradient(90deg, transparent, rgba(52, 211, 153, 0.52), rgba(56, 189, 248, 0.42), transparent)',
         clockClass: 'text-emerald-50',
@@ -240,8 +279,7 @@ export const FloatingCapsuleView: React.FC = () => {
       label: activeFocus.tagName,
       dotBg: 'bg-sky-300 shadow-[0_0_9px_rgba(125,211,252,0.95)]',
       pulseBg: 'bg-indigo-400',
-      borderClass:
-        'border-sky-200/30 shadow-[0_12px_36px_rgba(8,20,62,0.68),inset_0_1px_0_rgba(255,255,255,0.22)]',
+      borderClass: 'border-sky-200/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]',
       sheenGradient:
         'linear-gradient(90deg, transparent, rgba(165, 180, 252, 0.5), rgba(56, 189, 248, 0.5), transparent)',
       clockClass: 'text-sky-100',
@@ -251,13 +289,13 @@ export const FloatingCapsuleView: React.FC = () => {
   }, [activeFocus, runtime]);
 
   const capsuleBorderClass = rewardFlash
-    ? 'border-amber-200/48 shadow-[0_12px_36px_rgba(30,41,92,0.68),inset_0_1px_0_rgba(254,243,199,0.35)]'
+    ? 'border-amber-200/48 shadow-[inset_0_1px_0_rgba(254,243,199,0.35)]'
     : activeUnlock
       ? unlockUrgent
-        ? 'border-amber-300/52 shadow-[0_12px_36px_rgba(120,53,15,0.5),inset_0_1px_0_rgba(254,243,199,0.32)]'
-        : 'border-amber-200/34 shadow-[0_12px_36px_rgba(8,22,64,0.68),inset_0_1px_0_rgba(255,255,255,0.22)]'
+        ? 'border-amber-300/52 shadow-[inset_0_1px_0_rgba(254,243,199,0.32)]'
+        : 'border-amber-200/34 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
       : focusVisual?.borderClass ??
-        'border-sky-200/26 shadow-[0_12px_36px_rgba(8,20,58,0.65),inset_0_1px_0_rgba(255,255,255,0.18)]';
+        'border-sky-200/26 shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]';
 
   const topSheenGradient = rewardFlash
     ? 'linear-gradient(90deg, transparent, rgba(253, 224, 71, 0.65), rgba(103, 232, 249, 0.55), transparent)'
@@ -267,7 +305,7 @@ export const FloatingCapsuleView: React.FC = () => {
         'linear-gradient(90deg, transparent, rgba(165, 180, 252, 0.42), rgba(56, 189, 248, 0.42), transparent)';
 
   return (
-    <div className="w-screen h-screen flex items-center justify-center p-1.5 bg-transparent select-none overflow-hidden">
+    <div className="w-screen h-screen flex items-center justify-center bg-transparent select-none overflow-hidden">
       <style>{`
         @keyframes capsulePulseRing {
           0% { transform: scale(0.9); opacity: 0.72; }
@@ -282,12 +320,14 @@ export const FloatingCapsuleView: React.FC = () => {
       `}</style>
 
       <div
-        className={`relative flex h-[46px] w-full max-w-[332px] items-center gap-2 rounded-full px-3 border transition-all duration-300 app-drag overflow-hidden ${capsuleBorderClass}`}
+        onPointerDown={handlePillPointerDown}
+        onPointerMove={handlePillPointerMove}
+        onPointerUp={handlePillPointerUp}
+        onPointerCancel={handlePillPointerUp}
+        className={`relative flex h-full w-full items-center gap-2 rounded-full px-3 border transition-colors duration-300 overflow-hidden cursor-grab active:cursor-grabbing ${capsuleBorderClass}`}
         style={{
           background:
-            'linear-gradient(155deg, rgba(16, 28, 66, 0.88) 0%, rgba(8, 15, 38, 0.93) 58%, rgba(6, 11, 28, 0.95) 100%)',
-          backdropFilter: 'blur(26px) saturate(165%)',
-          WebkitBackdropFilter: 'blur(26px) saturate(165%)',
+            'linear-gradient(155deg, #101c42 0%, #080f26 58%, #060b1c 100%)',
         }}
       >
         {/* Luminous Top Liquid-Glass Specular Sheen */}
@@ -335,9 +375,10 @@ export const FloatingCapsuleView: React.FC = () => {
               {activeFocus && (
                 <button
                   type="button"
+                  data-no-drag="true"
                   onClick={() => void handleOpenMain('focus')}
                   title={`同时专注中：${activeFocus.tagName}`}
-                  className="app-no-drag shrink-0 inline-flex items-center gap-0.5 rounded-full border border-indigo-300/28 bg-indigo-500/22 px-1.5 py-0.5 text-[10px] text-indigo-100 hover:bg-indigo-500/38 transition cursor-pointer"
+                  className="shrink-0 inline-flex items-center gap-0.5 rounded-full border border-indigo-300/28 bg-indigo-500/22 px-1.5 py-0.5 text-[10px] text-indigo-100 hover:bg-indigo-500/38 transition cursor-pointer"
                 >
                   <Orbit className="w-2.5 h-2.5" />
                 </button>
@@ -354,9 +395,10 @@ export const FloatingCapsuleView: React.FC = () => {
 
             <button
               type="button"
+              data-no-drag="true"
               onClick={() => void handleEndUnlockEarly(activeUnlock)}
               disabled={endingUnlock}
-              className="app-no-drag shrink-0 inline-flex items-center gap-1 rounded-full border border-amber-300/42 bg-gradient-to-r from-amber-400/24 via-sky-400/20 to-indigo-400/28 px-2.5 py-1 text-[11px] font-medium text-amber-100 shadow-[0_0_14px_rgba(251,191,36,0.18)] transition-all hover:border-amber-200/65 hover:brightness-110 active:scale-95 cursor-pointer disabled:opacity-50"
+              className="shrink-0 inline-flex items-center gap-1 rounded-full border border-amber-300/42 bg-gradient-to-r from-amber-400/24 via-sky-400/20 to-indigo-400/28 px-2.5 py-1 text-[11px] font-medium text-amber-100 transition-all hover:border-amber-200/65 hover:brightness-110 active:scale-95 cursor-pointer disabled:opacity-50"
             >
               <Star className="w-3 h-3 text-amber-300 fill-amber-300/75" />
               <span>放下得星</span>
@@ -397,9 +439,10 @@ export const FloatingCapsuleView: React.FC = () => {
               {formatCapsuleClock(focusDisplayMs)}
             </span>
 
-            <div className="app-no-drag flex shrink-0 items-center gap-1">
+            <div data-no-drag="true" className="flex shrink-0 items-center gap-1">
               <button
                 type="button"
+                data-no-drag="true"
                 onClick={() => void handleTogglePause()}
                 title={activeFocus.paused ? '继续' : '暂停'}
                 className="flex h-7 w-7 items-center justify-center rounded-full border border-white/18 bg-white/[0.07] text-slate-100 transition hover:border-sky-300/45 hover:bg-sky-400/22 hover:text-white cursor-pointer"
@@ -413,6 +456,7 @@ export const FloatingCapsuleView: React.FC = () => {
 
               <button
                 type="button"
+                data-no-drag="true"
                 onClick={() => void handleOpenMain('focus')}
                 title="展开拾星专注"
                 className="flex h-7 w-7 items-center justify-center rounded-full border border-white/18 bg-white/[0.07] text-slate-200 transition hover:border-indigo-200/45 hover:bg-indigo-400/22 hover:text-white cursor-pointer"
@@ -428,9 +472,10 @@ export const FloatingCapsuleView: React.FC = () => {
             <span className="flex-1 truncate text-xs text-slate-200/90">拾星专注 · 温柔守护中</span>
             <button
               type="button"
+              data-no-drag="true"
               onClick={() => void handleOpenMain('sky')}
               title="打开拾星专注"
-              className="app-no-drag flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/18 bg-white/[0.07] text-slate-200 transition hover:bg-indigo-400/22 hover:text-white cursor-pointer"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/18 bg-white/[0.07] text-slate-200 transition hover:bg-indigo-400/22 hover:text-white cursor-pointer"
             >
               <Maximize2 className="w-3.5 h-3.5" />
             </button>

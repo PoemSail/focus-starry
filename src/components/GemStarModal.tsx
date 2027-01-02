@@ -806,9 +806,14 @@ export const GemStarModal: React.FC<GemStarModalProps> = ({ star, onClose }) => 
 
     let rafId = 0;
     let prev = performance.now() * 0.001;
+    let contextLost = false;
     const apexLocal = new THREE.Vector3();
 
     const animate = () => {
+      if (document.hidden || contextLost) {
+        rafId = 0;
+        return;
+      }
       rafId = requestAnimationFrame(animate);
       const now = performance.now() * 0.001;
       const dt = Math.min(0.05, Math.max(0.001, now - prev));
@@ -876,10 +881,47 @@ export const GemStarModal: React.FC<GemStarModalProps> = ({ star, onClose }) => 
       renderer.render(scene, camera);
     };
 
-    rafId = requestAnimationFrame(animate);
+    const resumeLoop = () => {
+      if (!document.hidden && !contextLost && rafId === 0) {
+        prev = performance.now() * 0.001;
+        rafId = requestAnimationFrame(animate);
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        resumeLoop();
+      }
+    };
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      contextLost = true;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+    const onContextRestored = () => {
+      contextLost = false;
+      resumeLoop();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    dom.addEventListener('webglcontextlost', onContextLost);
+    dom.addEventListener('webglcontextrestored', onContextRestored);
+
+    if (!document.hidden) {
+      rafId = requestAnimationFrame(animate);
+    }
 
     return () => {
-      cancelAnimationFrame(rafId);
+      if (rafId) cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onVisibility);
+      dom.removeEventListener('webglcontextlost', onContextLost);
+      dom.removeEventListener('webglcontextrestored', onContextRestored);
       resizeObserver.disconnect();
       dom.removeEventListener('pointerdown', onPointerDown);
       dom.removeEventListener('pointermove', onPointerMove);
